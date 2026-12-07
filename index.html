@@ -4,43 +4,67 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>بارود وسراب</title>
+<meta name="theme-color" content="#1d130b">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="toast"></div>
 
 <!-- الشاشة الرئيسية -->
-<section id="home" class="screen">
-  <div class="panel center">
-    <h1>💨 بارود وسراب</h1>
-    <p class="sub">لعبة أوراق جماعية أونلاين · 4 إلى 7 لاعبين · أدوار سرّية</p>
-    <input id="name" maxlength="16" placeholder="اسمك" autocomplete="off">
-    <button id="btnCreate" class="primary">إنشاء غرفة</button>
-    <div class="or">أو</div>
-    <div class="row">
-      <input id="code" maxlength="4" placeholder="رمز الغرفة" autocomplete="off" style="text-transform:uppercase">
-      <button id="btnJoin">انضمام</button>
+<section id="home" class="screen landing">
+  <div class="dunes" aria-hidden="true"></div>
+  <div class="hero">
+    <div class="emblem" aria-hidden="true">
+      <svg viewBox="0 0 120 120" width="84" height="84"><defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd36b"/><stop offset="1" stop-color="#e8782f"/></linearGradient></defs>
+        <circle cx="60" cy="52" r="30" fill="url(#sg)"/><path d="M0 92c18-18 34-18 52-4s34 12 68-8v40H0z" fill="#3b2918"/><path d="M0 104c22-12 40-10 60 0s40 8 60-4v20H0z" fill="#241608"/></svg>
     </div>
-    <button id="btnHelp" class="link">📖 كيف تُلعب؟ (شرح مبسّط)</button>
-    <div class="ver verbox"></div>
+    <h1>بارود وسراب</h1>
+    <p class="tag">لعبة أوراق جماعية أونلاين · أدوار سرّية · خيانة وتحالفات</p>
+    <div class="chips"><span>👥 4–7 لاعبين</span><span>🎭 أدوار سرّية</span><span>🤖 بوتات للإكمال</span></div>
   </div>
+
+  <div class="card-ui">
+    <label class="fld"><span>1 · اسمك في اللعبة</span>
+      <input id="name" maxlength="16" placeholder="مثال: أبو سالم" autocomplete="off"></label>
+
+    <div class="block join">
+      <div class="bt">2 · انضم إلى غرفة صديقك</div>
+      <div class="bs">اكتب الرمز المكوّن من 4 أحرف الذي أرسله لك المضيف</div>
+      <input id="code" class="codein" maxlength="4" placeholder="— — — —" autocomplete="off" autocapitalize="characters" inputmode="text" style="text-transform:uppercase">
+      <button id="btnJoin" class="primary big">انضمام إلى الغرفة</button>
+    </div>
+
+    <div class="divider"><span>ليس لديك رمز؟</span></div>
+
+    <button id="btnCreate" class="ghost big">＋ إنشاء غرفة جديدة</button>
+    <button id="btnHelp" class="link">📖 كيف تُلعب؟ (شرح مبسّط)</button>
+  </div>
+  <div class="ver verbox"></div>
 </section>
 
 <!-- اللوبي -->
-<section id="lobby" class="screen hidden">
-  <div class="panel center">
-    <h2>غرفة <span id="roomCode" class="code"></span></h2>
-    <p class="sub">شارك الرمز مع أصدقائك. تحتاج 4 لاعبين على الأقل.</p>
-    <ul id="members"></ul>
-    <div class="row" id="hostTools">
-      <button id="btnAddBot">+ بوت</button>
-      <button id="btnRemoveBot">− بوت</button>
-      <button id="btnStart" class="primary">ابدأ اللعبة</button>
+<section id="lobby" class="screen landing hidden">
+  <div class="dunes" aria-hidden="true"></div>
+  <div class="card-ui lobby-card">
+    <div class="rc-label">رمز الغرفة</div>
+    <div class="roomcode"><span id="roomCode" class="code"></span></div>
+    <div class="row share">
+      <button id="btnCopyCode">📋 نسخ الرمز</button>
+      <button id="btnShare">🔗 مشاركة الرابط</button>
     </div>
-    <p id="waitHost" class="sub hidden">بانتظار المضيف ليبدأ اللعبة…</p>
-    <button id="btnLeave" class="link">خروج</button>
-    <div class="ver verbox"></div>
+    <p class="sub">شارك الرمز أو الرابط مع أصدقائك. تحتاج 4 لاعبين على الأقل.</p>
+    <div class="mh"><b>اللاعبون</b><span id="countTag" class="countTag"></span></div>
+    <ul id="members"></ul>
+    <div id="speedBox" class="hidden"><label>⏱ سرعة لعب البوتات: <select id="speed"><option value="slow">بطيئة (للمشاهدة)</option><option value="normal">عادية</option><option value="fast">سريعة</option></select></label></div>
+    <div class="row" id="hostTools">
+      <button id="btnAddBot">＋ بوت</button>
+      <button id="btnRemoveBot">－ بوت</button>
+    </div>
+    <button id="btnStart" class="primary big">ابدأ اللعبة</button>
+    <p id="waitHost" class="sub hidden">⏳ بانتظار المضيف ليبدأ اللعبة…</p>
+    <button id="btnLeave" class="link">خروج من الغرفة</button>
   </div>
+  <div class="ver verbox"></div>
 </section>
 
 <!-- اللعبة -->
@@ -49,16 +73,17 @@
     <span id="turnInfo"></span>
     <span class="ver verbox" id="verGame"></span>
     <span class="grow"></span>
+    <select id="speedGame" class="hidden" title="سرعة البوتات"><option value="slow">⏱ بطيئة</option><option value="normal">⏱ عادية</option><option value="fast">⏱ سريعة</option></select>
     <span id="deckInfo"></span>
     <button id="btnHelp2" class="small">📚 دليل</button>
     <button id="btnLeave2" class="small">خروج</button>
   </div>
   <div id="guide"></div>
+  <div id="market" class="hidden"></div>
   <div id="main">
     <div id="table">
       <div id="seats"></div>
       <div id="playBanner" class="hidden"></div>
-      <div id="legend">❤️ الحياة · 🂠 كروت اليد · 📏 بُعد اللاعب عنك</div>
       <div id="center">
         <div id="prompt"></div>
         <div id="lastMove"></div>
@@ -73,6 +98,7 @@
       <div id="log"></div>
     </aside>
   </div>
+  <div id="legend">❤️ الحياة · 🂠 كروت اليد · 📏 بُعد اللاعب عنك</div>
   <div id="bottom">
     <div id="myTable"></div>
     <div id="preview" class="hidden"></div>
@@ -83,6 +109,7 @@
 </section>
 
 <!-- نوافذ -->
+<div id="pick" class="hidden"></div>
 <div id="modal" class="hidden"><div id="modalBox"></div></div>
 
 <script src="app.js"></script>

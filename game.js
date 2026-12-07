@@ -4,7 +4,7 @@
  * الخادم هو المرجع الوحيد للحالة. العملاء يستلمون نسخة مفلترة (view).
  */
 
-const VERSION = '1.4.0';
+const VERSION = '1.7.2';
 const BUILD = '2026-12-07';
 
 const SUITS = ['♠', '♥', '♦', '♣'];
@@ -28,7 +28,7 @@ const CARD_TYPES = {
   camel:     { name: 'ناقة الصحراء',        kind: 'gear',   icon: '🐫', desc: 'يراك الآخرون أبعد بمسافة 1.' },
   spyglass:  { name: 'عين الصقر',           kind: 'gear',   icon: '🔭', desc: 'ترى الآخرين أقرب بمسافة 1.' },
   shackles:  { name: 'أصفاد',            kind: 'gear',   icon: '⛓️', desc: 'تُوضع على لاعب (غير الحارس). في دوره يسحب: غير القلب ♥ = يفقد دوره.' },
-  keg:       { name: 'فتيل السراب',   kind: 'gear',   icon: '🛢️', desc: 'في بداية دورك اسحب: ♠ من 2 إلى 9 ينفجر (3 أضرار)، وإلا ينتقل لجارك.' },
+  keg:       { name: 'فتيل السراب',   kind: 'gear',   icon: '🛢️', desc: 'ضعه أمامك. في بداية دورك تسحب: ♠ من 2 إلى 9 ينفجر (3 أضرار)، وإلا ينتقل للاعب التالي.' },
   sling:     { name: 'مسدس سريع',           kind: 'gear',   icon: '🔫', desc: 'سلاح مداه 1، وطلقات غير محدودة.', weapon: 1 },
   flintlock: { name: 'مسدس الصوان',   kind: 'gear',   icon: '🔫', desc: 'سلاح مداه 2.', weapon: 2 },
   carbine:   { name: 'بندقية القافلة',  kind: 'gear',   icon: '🔫', desc: 'سلاح مداه 3.', weapon: 3 },
@@ -102,6 +102,7 @@ class Game {
     this.id = Math.random().toString(36).slice(2, 10);
     this.evN = 0;
     this.lastEvent = null;
+    this.market = null; // آخر سوق: يبقى ظاهرًا للجميع
 
     // الأوراق
     const list = [];
@@ -113,19 +114,34 @@ class Game {
     shuffle(this.deck, rng);
     this.discard = [];
 
-    // الأدوار والشخصيات
+    // الأدوار تُوزَّع سرًّا، ولكل لاعب شخصيتان ليختار إحداهما قبل كشف أي دور
     const roles = shuffle([...ROLE_SETS[n]], rng);
     const chars = shuffle(Object.keys(CHARACTERS), rng);
-    this.players = seats.map((s, i) => {
-      const ch = CHARACTERS[chars[i]];
-      const hp = ch.hp + (roles[i] === 'warden' ? 1 : 0);
-      return {
-        seat: i, name: s.name, bot: !!s.bot, char: chars[i], role: roles[i],
-        hp, maxHp: hp, hand: [], table: [], alive: true, strikes: 0,
-      };
-    });
-    for (const p of this.players) this.draw(p, p.hp);
+    this.players = seats.map((s, i) => ({
+      seat: i, name: s.name, bot: !!s.bot, char: null, role: roles[i],
+      options: [chars[2 * i], chars[2 * i + 1]],
+      hp: 0, maxHp: 0, hand: [], table: [], alive: true, strikes: 0,
+    }));
+    this.phase = 'pick';
+    this.say('اختر شخصيتك من بين شخصيتين. لن يُكشف دورك السرّي إلا بعد أن يختار الجميع.');
+  }
 
+  actPick(p, a) {
+    if (a.type !== 'chooseChar') return fail('اختر شخصيتك أولًا');
+    if (p.char) return fail('اخترتَ شخصيتك بالفعل');
+    if (!p.options.includes(a.char)) return fail('شخصية غير متاحة لك');
+    p.char = a.char;
+    if (this.players.every((q) => q.char)) this.finishPick();
+    return ok();
+  }
+
+  finishPick() {
+    this.phase = 'play';
+    for (const p of this.players) {
+      p.hp = CHARACTERS[p.char].hp + (p.role === 'warden' ? 1 : 0);
+      p.maxHp = p.hp;
+    }
+    for (const p of this.players) this.draw(p, p.hp);
     this.turn = this.players.findIndex((p) => p.role === 'warden');
     this.say(`بدأت اللعبة! ${this.players[this.turn].name} هو الحارس ويبدأ أولًا.`);
     this.startTurn(this.players[this.turn]);
@@ -135,7 +151,7 @@ class Game {
   say(msg) { this.logs.push(msg); if (this.logs.length > 200) this.logs.shift(); }
   aliveList() { return this.players.filter((p) => p.alive); }
   actor() {
-    if (this.winner !== null) return null;
+    if (this.winner !== null || this.phase === 'pick') return null;
     return this.pending ? this.pending.actor : this.turn;
   }
   takeDeck() {
@@ -379,6 +395,7 @@ class Game {
     const p = this.players[seat];
     if (!p || !p.alive) return fail('أنت خارج اللعبة');
     if (!a || typeof a !== 'object') return fail('أمر غير صالح');
+    if (this.phase === 'pick') { const r = this.actPick(p, a); if (r.ok) this.version++; return r; }
     let res;
     // نلتقط الكرت قبل أن يغادر اليد ليظهر لباقي اللاعبين ما الذي حصل
     const picked = (a.type === 'play' || a.type === 'card') ? p.hand.find((c) => c.id === a.cardId) : null;
@@ -407,7 +424,7 @@ class Game {
 
   afterAction() {
     for (const q of this.players) {
-      if (q.alive && q.char === 'lila' && !q.hand.length && this.winner === null && !(this.pending && this.pending.type === 'dying' && this.pending.actor === q.seat)) {
+      if (this.phase === 'play' && q.alive && q.char === 'lila' && !q.hand.length && this.winner === null && !(this.pending && this.pending.type === 'dying' && this.pending.actor === q.seat)) {
         this.draw(q, 1);
       }
     }
@@ -480,6 +497,8 @@ class Game {
         const i = pd.cards.findIndex((c) => c.id === a.cardId);
         if (i < 0) return fail('كرت غير موجود');
         const c = pd.cards.splice(i, 1)[0];
+        const it = this.market && this.market.items.find((x) => x.card.id === c.id);
+        if (it) it.by = p.seat;
         p.hand.push(c);
         this.say(`${p.name} اختار من السوق.`);
         this.advanceBazaar(pd);
@@ -531,6 +550,7 @@ class Game {
       if (q.alive) order.push(q.seat);
     }
     const pd = { type: 'bazaar', actor: order[0], queue: order.slice(1), cards };
+    this.market = { n: (this.market ? this.market.n : 0) + 1, by: p.seat, done: !cards.length, items: cards.map((c) => ({ card: c, by: null })) };
     this.pending = pd;
     if (!cards.length) { this.pending = null; }
   }
@@ -539,6 +559,7 @@ class Game {
     // أزل من لم يعد حيًّا
     while (pd.queue.length && !this.players[pd.queue[0]].alive) pd.queue.shift();
     if (!pd.cards.length || !pd.queue.length) {
+      if (this.market) this.market.done = true;
       this.toDiscard(...pd.cards);
       this.pending = null; this.settle();
       return;
@@ -708,9 +729,12 @@ class Game {
     }
     return {
       id: this.id,
+      phase: this.phase,
+      options: (me && this.phase === 'pick') ? me.options : null,
       ver: VERSION,
       build: BUILD,
       last: this.lastEvent,
+      market: this.market && { n: this.market.n, by: this.market.by, done: this.market.done, items: this.market.items.map((x) => ({ card: x.card, by: x.by })) },
       me: seat,
       turn: this.turn,
       winner: this.winner,
@@ -718,8 +742,9 @@ class Game {
       deckCount: this.deck.length,
       discardTop: this.discard.length ? this.discard[this.discard.length - 1] : null,
       players: this.players.map((p) => ({
-        seat: p.seat, name: p.name, char: p.char, bot: p.bot,
-        role: (p.seat === seat || p.role === 'warden' || !p.alive || over) ? p.role : null,
+        seat: p.seat, name: p.name, bot: p.bot, picked: !!p.char,
+        char: (this.phase === 'play' || p.seat === seat) ? p.char : null,
+        role: this.phase === 'pick' ? null : ((p.seat === seat || p.role === 'warden' || !p.alive || over) ? p.role : null),
         hp: Math.max(p.hp, 0), maxHp: p.maxHp, handCount: p.hand.length, table: p.table, alive: p.alive,
         dist: (me && me.alive && p.alive && p !== me) ? this.dist(me, p) : null,
       })),

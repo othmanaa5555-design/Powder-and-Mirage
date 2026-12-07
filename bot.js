@@ -7,6 +7,10 @@ const pick = (arr, rng) => arr[Math.floor(rng() * arr.length)];
 function botStep(g, seat, rng = Math.random) {
   if (g.winner !== null) return false;
   const p = g.players[seat];
+  if (g.phase === 'pick') {
+    if (!p || p.char) return false;
+    return g.act(seat, { type: 'chooseChar', char: pick(p.options, rng) }).ok;
+  }
   if (!p || !p.alive || g.actor() !== seat) return false;
   const pd = g.pending;
 

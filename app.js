@@ -13,7 +13,7 @@
   let introPending = false;
   let previewId = null;
   let seenEv = null, flash = null, bannerT = null;
-  const APP_VERSION = '1.4.0';
+  const APP_VERSION = '1.7.2';
   let serverVer = null, serverBuild = null;
   const token = () => localStorage.getItem('pm-token');
 
@@ -34,7 +34,7 @@
       case 'gone': localStorage.removeItem('pm-token'); view = null; show('home'); break;
       case 'err': toast(m.msg); if (/ارمِ \d/.test(m.msg)) setMode('discard'); break;
       case 'lobby': lobbyInfo = m.room; you = m.you; view = null; renderLobby(); show('lobby'); closeModal(); break;
-      case 'game': view = m.view; if (view.ver) { serverVer = view.ver; serverBuild = view.build; renderVersion(); } if (view.winner === null && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); break;
+      case 'game': view = m.view; $('speedGame').classList.toggle('hidden', !m.host); if (m.speed) $('speedGame').value = m.speed; if (view.ver) { serverVer = view.ver; serverBuild = view.build; renderVersion(); } if (view.winner === null && view.phase !== 'pick' && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); break;
       default: break;
     }
   }
@@ -54,8 +54,25 @@
   const nm = () => { const v = $('name').value.trim() || 'لاعب'; localStorage.setItem('pm-name', v); return v; };
   $('btnCreate').onclick = () => send({ t: 'create', name: nm() });
   $('btnJoin').onclick = () => send({ t: 'join', name: nm(), code: $('code').value });
+  // الرمز: أحرف وأرقام كبيرة فقط، وزر الانضمام يُفعَّل عند اكتمال 4 خانات
+  const syncJoin = () => { $('code').value = $('code').value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); $('btnJoin').disabled = $('code').value.length < 4; };
+  $('code').addEventListener('input', syncJoin);
+  // رابط الدعوة: ?room=ABCD يملأ الرمز تلقائيًا
+  const qRoom = new URLSearchParams(location.search).get('room');
+  if (qRoom) { $('code').value = qRoom; }
+  syncJoin();
+  if (qRoom) setTimeout(() => ($('name').value ? $('btnJoin') : $('name')).focus(), 50);
+  const inviteLink = () => `${location.origin}/?room=${lobbyInfo ? lobbyInfo.code : ''}`;
+  $('btnCopyCode').onclick = async () => { try { await navigator.clipboard.writeText(lobbyInfo.code); toast('تم نسخ الرمز ✔'); } catch { toast('الرمز: ' + lobbyInfo.code); } };
+  $('btnShare').onclick = async () => {
+    const data = { title: 'بارود وسراب', text: `انضم إلى غرفتي في لعبة بارود وسراب! الرمز: ${lobbyInfo.code}`, url: inviteLink() };
+    try { if (navigator.share) await navigator.share(data); else { await navigator.clipboard.writeText(data.url); toast('تم نسخ رابط الدعوة ✔'); } }
+    catch { /* أُلغيت المشاركة */ }
+  };
   $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnJoin').click(); });
   $('btnAddBot').onclick = () => send({ t: 'addBot' });
+  $('speed').onchange = () => send({ t: 'speed', v: $('speed').value });
+  $('speedGame').onchange = () => send({ t: 'speed', v: $('speedGame').value });
   $('btnRemoveBot').onclick = () => send({ t: 'removeBot' });
   $('btnStart').onclick = () => send({ t: 'start' });
   $('btnLeave').onclick = () => send({ t: 'leave' });
@@ -67,12 +84,19 @@
     const ul = $('members'); ul.textContent = '';
     for (const m of lobbyInfo.members) {
       const li = el('li');
-      li.append(el('span', '', (m.bot ? '🤖 ' : '👤 ') + m.name));
-      li.append(el('span', 'tag', m.host ? 'المضيف' : (m.connected ? '' : 'منقطع')));
+      li.append(el('span', 'av2' + (m.bot ? ' bot' : ''), m.bot ? '🤖' : (m.name || '؟').trim().charAt(0)));
+      li.append(el('span', 'nm2', m.name));
+      if (m.host) li.append(el('span', 'tag host', 'المضيف'));
+      else if (m.bot) li.append(el('span', 'tag', 'بوت'));
+      else if (!m.connected) li.append(el('span', 'tag off', 'منقطع'));
       ul.append(li);
     }
     const host = you === 'host';
+    $('countTag').textContent = `${lobbyInfo.members.length} من 7`;
+    $('btnStart').classList.toggle('hidden', !host);
     $('hostTools').classList.toggle('hidden', !host);
+    $('speedBox').classList.toggle('hidden', !host);
+    if (lobbyInfo.speed) $('speed').value = lobbyInfo.speed;
     $('waitHost').classList.toggle('hidden', host);
     $('btnStart').disabled = lobbyInfo.members.length < 4;
     $('btnStart').textContent = lobbyInfo.members.length < 4 ? `ابدأ (${lobbyInfo.members.length}/4)` : `ابدأ اللعبة (${lobbyInfo.members.length})`;
@@ -142,6 +166,8 @@
   // ---------- عرض اللعبة ----------
   function renderGame() {
     if (!view || !catalog) return;
+    if (view.phase === 'pick') { renderPick(); return; }
+    $('pick').classList.add('hidden');
     const me = view.players[view.me];
     const pd = view.pending;
     trackEvent();
@@ -161,6 +187,7 @@
 
     renderSeats(me, pd);
     renderLastMove();
+    renderMarket();
     renderPrompt(me, pd, myTurn);
     renderMeBox(me);
     renderLog();
@@ -173,6 +200,53 @@
     maybeIntro();
   }
 
+  // سوق الواحة: يبقى ظاهرًا للجميع مع من اختار ماذا، ويستمر قليلًا بعد آخر اختيار
+  let mkN = 0, mkDoneAt = 0, mkTimer = null;
+  const MARKET_MS = 7000;
+  function renderMarket() {
+    const box = $('market'), m = view.market;
+    if (!m) { box.classList.add('hidden'); return; }
+    if (m.n !== mkN) { mkN = m.n; mkDoneAt = 0; }
+    if (m.done && !mkDoneAt) mkDoneAt = Date.now();
+    const left = m.done ? MARKET_MS - (Date.now() - mkDoneAt) : 1;
+    if (left <= 0) { box.classList.add('hidden'); return; }
+    clearTimeout(mkTimer);
+    if (m.done) mkTimer = setTimeout(() => { if (view && view.market) renderMarket(); }, left + 50);
+    box.classList.remove('hidden'); box.textContent = '';
+    box.append(el('div', 'mk-t', `🏺 سوق الواحة — فتحه ${PNAME(m.by)}` + (m.done ? ' (انتهى)' : '')));
+    const row = el('div', 'mk-row');
+    m.items.forEach((it) => {
+      const w = el('div', 'mk-it' + (it.by === null ? '' : ' taken'));
+      const c = cardEl(it.card, { mini: true });
+      w.append(c, el('small', 'mk-who', it.by === null ? (m.done ? 'لم يؤخذ' : 'متاح') : '✔ ' + (it.by === view.me ? 'أنت' : PNAME(it.by))));
+      row.append(w);
+    });
+    box.append(row);
+  }
+
+  function renderPick() {
+    const box = $('pick'); box.classList.remove('hidden'); box.textContent = '';
+    if (!localStorage.getItem('pm-tour') && !helpOpen) { showTour(() => {}); }
+    const me = view.players[view.me];
+    box.append(el('h2', '', '🎭 اختر شخصيتك'), el('p', 'sub', 'اختر واحدة من الشخصيتين. منصبك السرّي يظهر بعد أن يختار الجميع.'));
+    if (view.options && !me.picked) {
+      const row = el('div', 'pickrow');
+      view.options.forEach((id) => {
+        const ch = catalog.chars[id]; const c = el('div', 'pickcard');
+        c.append(el('div', 'pk-i', ch.icon), el('b', '', ch.name), el('div', 'pk-h', '❤️ ' + ch.hp), el('small', '', ch.desc));
+        const b = el('button', 'primary', 'اختيار هذه الشخصية'); b.onclick = () => act({ type: 'chooseChar', char: id });
+        c.append(b); row.append(c);
+      });
+      box.append(row);
+    } else {
+      const ch = catalog.chars[me.char];
+      box.append(el('p', 'sub', `اخترت: ${ch ? ch.icon + ' ' + ch.name : ''} — بانتظار الباقين…`));
+    }
+    const w = el('div', 'pickwait');
+    view.players.forEach((p) => w.append(el('span', p.picked ? 'ok' : '', (p.picked ? '✅ ' : '⏳ ') + p.name)));
+    box.append(w);
+  }
+
   function renderSeats(me, pd) {
     const host = $('seats'); host.textContent = '';
     const n = view.players.length;
@@ -180,7 +254,7 @@
       const k = (p.seat - view.me + n) % n;
       const a = Math.PI / 2 + (k * 2 * Math.PI) / n;
       const mob = window.innerWidth <= 820;
-      const x = 50 + (mob ? 38 : 40) * Math.cos(a), y = 50 + (mob ? 40 : 38) * Math.sin(a);
+      const x = 50 + (mob ? 38 : 43) * Math.cos(a), y = 50 + (mob ? 40 : 41) * Math.sin(a);
       const ch = catalog.chars[p.char];
       const s = el('div', 'seat');
       if (p.seat === view.turn && view.winner === null) s.classList.add('turn');
@@ -565,7 +639,14 @@
   ];
 
   const CHANGELOG = [
-    'عرض رقم الإصدار وتاريخ التحديث (هذه الميزة).',
+    'سوق الواحة: تبقى كروت السوق ظاهرة للجميع مع من اختار ماذا، وتبقى بضع ثوانٍ بعد اختيار آخر لاعب.',
+    'اختيار الشخصية: يُسلَّم لكل لاعب شخصيتان في بداية اللعبة ليختار إحداهما، قبل أن يظهر له منصبه.',
+    'فتيل السراب عاد لوضعه الطبيعي: يوضع أمامك فقط.',
+    'شاشة اللعب بنفس الأسلوب الاحترافي: طاولة بإطار، مقاعد بصور دائرية، كروت أنعم، ولوحة سفلية زجاجية.',
+    'واجهة جديدة احترافية للصفحة الرئيسية والغرفة، والانضمام بالرمز أصبح أولًا، مع نسخ الرمز ومشاركة الرابط.',
+    'إصلاح: شريط شرح الرموز كان يغطي شخصيتك ودورك، فنُقل خارج الطاولة.',
+    'سرعة لعب البوتات أبطأ، ويمكن للمضيف تغييرها (بطيئة / عادية / سريعة)، وسجل الأحداث أوضح وأكبر.',
+    'عرض رقم الإصدار وتاريخ التحديث.',
     'لافتة تُظهر الكرت الذي لعبه الآخرون ومن استهدفوا، مع سطر «آخر حركة» ثابت.',
     'معاينة الكرت قبل لعبه (زر «العب الآن»)، وفئات ملونة على الكروت.',
     'شريط إرشاد يخبرك بما تفعله الآن، وجولة تعليمية، وزر «📚 دليل».',

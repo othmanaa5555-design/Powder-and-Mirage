@@ -9,9 +9,12 @@ const { botStep } = require('./bot');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
+const PICK_MS = +process.env.PICK_MS || 40000;      // مهلة اختيار الشخصية
 const TURN_MS = +process.env.TURN_MS || 45000;      // مهلة اللاعب البشري
 const AWAY_MS = +process.env.AWAY_MS || 6000;       // مهلة اللاعب المنقطع
-const BOT_MIN = +process.env.BOT_MIN || 700;
+// سرعة لعب البوتات (مللي ثانية: أدنى، أعلى). يمكن للمضيف تغييرها من الغرفة.
+const SPEEDS = { slow: [3500, 5000], normal: [2200, 3200], fast: [900, 1500] };
+const BOT_FIXED = process.env.BOT_MIN ? +process.env.BOT_MIN : null; // للاختبارات فقط
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
@@ -49,6 +52,7 @@ function lobbyView(room) {
   return {
     code: room.code,
     started: !!room.game,
+    speed: room.speed,
     members: room.members.map((m, i) => ({ i, name: m.name, bot: m.bot, host: m.token === room.host, connected: m.bot || !!m.ws })),
   };
 }
@@ -59,18 +63,39 @@ function broadcast(room) {
     return;
   }
   room.members.forEach((m, seat) => {
-    send(m.ws, { t: 'game', view: { ...room.game.view(seat), conn: room.members.map((x) => x.bot || !!x.ws) }, code: room.code });
+    send(m.ws, { t: 'game', view: { ...room.game.view(seat), conn: room.members.map((x) => x.bot || !!x.ws) }, code: room.code, host: m.token === room.host, speed: room.speed });
   });
+}
+
+// مرحلة اختيار الشخصية: البوتات والمنقطعون يختارون سريعًا، والبشر بعد مهلة
+function schedulePick(room) {
+  clearTimeout(room.timer);
+  const g = room.game;
+  const autoPick = (everyone) => {
+    room.members.forEach((m, seat) => {
+      const p = g.players[seat];
+      if (g.phase === 'pick' && !p.char && (everyone || m.bot || !m.ws)) botStep(g, seat);
+    });
+    tick(room);
+  };
+  room.timer = setTimeout(() => autoPick(false), BOT_FIXED !== null ? BOT_FIXED : 1800 + Math.random() * 1500);
+  if (!room.pickForce) room.pickForce = setTimeout(() => { room.pickForce = null; autoPick(true); }, BOT_FIXED !== null ? BOT_FIXED + 300 : PICK_MS);
 }
 
 function schedule(room) {
   clearTimeout(room.timer);
   const g = room.game;
-  if (!g || g.winner !== null) return;
+  if (!g) return;
+  if (g.phase === 'pick') return schedulePick(room);
+  if (room.pickForce) { clearTimeout(room.pickForce); room.pickForce = null; }
+  if (g.winner !== null) return;
   const seat = g.actor();
   const m = room.members[seat];
   let delay;
-  if (m.bot) delay = BOT_MIN + Math.random() * 700;
+  if (m.bot) {
+    const [lo, hi] = SPEEDS[room.speed] || SPEEDS.normal;
+    delay = BOT_FIXED !== null ? BOT_FIXED + Math.random() * 100 : lo + Math.random() * (hi - lo);
+  }
   else delay = m.ws ? TURN_MS : AWAY_MS;
   room.timer = setTimeout(() => {
     if (!m.bot) { m.afk = (m.afk || 0) + 1; g.say(`⏱️ انتهت مهلة ${m.name}، لعب البوت عنه.`); }
@@ -150,7 +175,7 @@ function handle(ws, msg) {
   switch (msg.t) {
     case 'create': {
       if (c) return send(ws, { t: 'err', msg: 'أنت داخل غرفة بالفعل' });
-      const room = { code: code(), members: [], host: null, game: null, timer: null };
+      const room = { code: code(), members: [], host: null, game: null, timer: null, speed: 'normal' };
       const member = { token: crypto.randomUUID(), name: cleanName(msg.name), ws: null, bot: false };
       room.members.push(member); room.host = member.token;
       rooms.set(room.code, room); byToken.set(member.token, { room, member });
@@ -174,6 +199,13 @@ function handle(ws, msg) {
       attach(ws, e.room, e.member);
       clearTimeout(e.room.cleanup);
       broadcast(e.room); schedule(e.room);
+      return;
+    }
+    case 'speed': {
+      if (!c || c.room.host !== c.member.token || !SPEEDS[msg.v]) return;
+      c.room.speed = msg.v;
+      broadcast(c.room);
+      if (c.room.game) schedule(c.room);
       return;
     }
     case 'addBot': {
