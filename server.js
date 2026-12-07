@@ -20,11 +20,15 @@ const server = http.createServer((req, res) => {
   if (p === '/') p = '/index.html';
   const file = path.normalize(path.join(PUBLIC, p));
   if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); return res.end('Not found'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  // يدعم بنية مسطّحة: إن لم يوجد مجلد public تُخدَم ملفات الواجهة الثلاثة من الجذر فقط
+  const flat = ['/index.html', '/app.js', '/style.css'].includes(p) ? path.join(__dirname, p) : null;
+  const send = (f, next) => fs.readFile(f, (err, data) => {
+    if (err) return next();
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' });
     res.end(data);
   });
+  send(file, () => (flat ? send(flat, notFound) : notFound()));
+  function notFound() { res.writeHead(404); res.end('Not found'); }
 });
 
 const wss = new WebSocketServer({ server, maxPayload: 8 * 1024 });
