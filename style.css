@@ -108,7 +108,6 @@ button.small{padding:4px 10px;font-size:.85rem}
   .seat .av{font-size:1.15rem}
   .seat .ch{display:none}
   .seat .gear span{font-size:.7rem}
-  .card .ds{display:none}
   .card .ic{font-size:1.6rem}
   #center{width:92%;top:50%}
   #prompt{font-size:.85rem;padding:6px 8px}
@@ -152,3 +151,33 @@ button.small{padding:4px 10px;font-size:.85rem}
   #hand{padding-bottom:6px}
   #myTable{display:none}
 }
+
+/* وضوح الكروت */
+.card{--stripe:#8a7a5a;border-top:6px solid var(--stripe)}
+.card.c-atk{--stripe:#c0392b}.card.c-def{--stripe:#2f6fb5}.card.c-heal{--stripe:#2e9a5a}.card.c-draw{--stripe:#d19a1f}.card.c-gun{--stripe:#555}
+.card .cat{position:absolute;top:3px;left:4px;font-size:.62rem;font-weight:800;color:#fff;background:var(--stripe);border-radius:6px;padding:0 5px;line-height:1.4}
+.card .nm{font-size:.86rem}
+.card .ds{font-size:.7rem;font-weight:600;opacity:.9;line-height:1.25;padding:0 3px 6px}
+.card.mini{border-top-width:4px}
+@media (max-width:820px){
+  :root{--card-w:80px;--card-h:116px}
+  .card .nm{font-size:.82rem}.card .ds{font-size:.66rem;display:block}.card .ic{font-size:1.7rem;margin-top:12px}
+}
+#preview{display:flex;gap:10px;align-items:center;justify-content:space-between;background:#2b1d12;border:2px solid var(--accent);border-radius:12px;padding:8px 10px}
+#preview.hidden{display:none}
+#preview .pv-info{flex:1;min-width:0}
+#preview .pv-t{font-size:1.05rem;font-weight:800;color:var(--accent)}
+#preview .pv-d{font-size:.85rem}
+#preview .pv-h{font-size:.78rem;opacity:.85;margin-top:2px}
+#preview .pv-b{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+#preview .pv-why{font-size:.78rem;color:#ffb4ab;max-width:140px}
+
+#hand{justify-content:safe center;scroll-snap-type:x proximity}
+#hand .card{scroll-snap-align:center}
+#handHint{text-align:center;font-size:.72rem;opacity:.75;margin-top:-4px}
+
+#preview .pv-d{display:none}
+#preview .pv-h{font-size:.82rem;opacity:1;margin-top:2px}
+#preview{padding:6px 8px}
+#preview button{padding:7px 12px;font-size:.92rem}
+.card.hasWhy .ds{display:none}

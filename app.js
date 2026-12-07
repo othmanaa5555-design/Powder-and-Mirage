@@ -11,6 +11,7 @@
   let healPick = [];
   let helpOpen = false;
   let introPending = false;
+  let previewId = null;
   const token = () => localStorage.getItem('pm-token');
 
   // ---------- الاتصال ----------
@@ -71,15 +72,33 @@
   // ---------- أدوات العرض ----------
   const PNAME = (s) => view.players[s].name;
 
+  const SHORT = {
+    strike: 'أطلق النار على لاعب', dodge: 'تتفادى طلقة (للرد)', tonic: '+1 ❤️ لك', campfire: '+1 ❤️ للجميع',
+    snatch: 'خذ كرتًا من جارك', disarm: 'لاعب يرمي كرتًا', supply: 'اسحب كرتين', windfall: 'اسحب 3 كروت',
+    bazaar: 'الكل يختار كرتًا', volley: 'طلقة على الجميع', stampede: 'الكل يرمي طلقة', faceoff: 'مبارزة طلقات',
+    ward: 'حماية: ♥ تنقذك', camel: 'أنت أبعد عنهم', spyglass: 'هم أقرب إليك', shackles: 'يفقد دوره غالبًا', keg: 'قد ينفجر عليك!',
+  };
+  const CAT = {
+    strike: ['هجوم', 'atk'], volley: ['هجوم', 'atk'], stampede: ['هجوم', 'atk'], faceoff: ['هجوم', 'atk'],
+    snatch: ['سرقة', 'atk'], disarm: ['تعطيل', 'atk'], shackles: ['تعطيل', 'atk'],
+    dodge: ['دفاع', 'def'], ward: ['حماية', 'def'], camel: ['حماية', 'def'], spyglass: ['مدى', 'def'],
+    tonic: ['علاج', 'heal'], campfire: ['علاج', 'heal'],
+    supply: ['سحب', 'draw'], windfall: ['سحب', 'draw'], bazaar: ['سحب', 'draw'], keg: ['فخ', 'atk'],
+  };
+  const catOf = (type, def) => def.weapon ? ['سلاح', 'gun'] : (CAT[type] || ['', 'draw']);
+
   function cardEl(c, opts = {}) {
     const def = catalog.cards[c.type];
     const d = el('div', 'card ' + def.kind + (opts.mini ? ' mini' : ''));
     d.title = `${def.name}: ${def.desc}`;
     const cn = el('div', 'cn' + ((c.suit === '♥' || c.suit === '♦') ? ' red' : ''));
     cn.textContent = rk(c.rank) + c.suit;
+    const [cl, cc] = catOf(c.type, def);
+    d.classList.add('c-' + cc);
     d.append(cn, el('div', 'ic', def.icon), el('div', 'nm', def.name));
+    if (!opts.mini) d.append(el('div', 'cat', cl));
     if (def.weapon) d.append(el('div', 'ds', `المدى ${def.weapon}`));
-    else if (!opts.mini) d.append(el('div', 'ds', def.desc));
+    else if (!opts.mini) d.append(el('div', 'ds', SHORT[c.type] || def.desc));
     return d;
   }
 
@@ -109,7 +128,7 @@
     return true;
   }
 
-  function setMode(m) { mode = (mode === m ? null : m); healPick = []; sel = null; renderGame(); }
+  function setMode(m) { mode = (mode === m ? null : m); healPick = []; sel = null; previewId = null; renderGame(); }
 
   // ---------- عرض اللعبة ----------
   function renderGame() {
@@ -118,6 +137,7 @@
     const pd = view.pending;
     const myTurn = view.turn === view.me && !pd && view.winner === null && me.alive;
     if (!myTurn) { sel = null; mode = null; healPick = []; }
+    if (!myTurn || mode || !view.hand.some((c) => c.id === previewId)) previewId = null;
     if (sel && !me.alive) sel = null;
     if (sel && !view.hand.some((c) => c.id === sel.id)) sel = null;
 
@@ -137,6 +157,7 @@
     renderActions(me, myTurn);
     renderHand(me, myTurn, pd);
     renderGuide(me, pd, myTurn);
+    renderPreview(me, myTurn);
     renderModals(me, pd);
     maybeIntro();
   }
@@ -266,12 +287,39 @@
         if (sel && sel.id === c.id) d.classList.add('sel');
         if (healPick.includes(c.id)) d.classList.add('sel');
         const why = (mode || (sel && sel.id === c.id)) ? null : whyNot(c, me);
-        if (why) { d.classList.add('dim'); d.append(el('div', 'why', why)); tap = () => toast(why); }
-        else { d.classList.add('ok'); tap = () => onHandClick(c); }
+        if (c.id === previewId) d.classList.add('sel');
+        if (why) d.classList.add('dim'); else d.classList.add('ok');
+        if (why) { d.append(el('div', 'why', why)); d.classList.add('hasWhy'); }
+        tap = () => {
+          if (mode) return onHandClick(c);
+          sel = null; previewId = previewId === c.id ? null : c.id; renderGame();
+        };
       } else d.classList.add('dim');
       bindCard(d, c, tap);
       h.append(d);
     }
+    $('handHint').classList.toggle('hidden', !(h.scrollWidth > h.clientWidth + 4));
+  }
+
+  function renderPreview(me, myTurn) {
+    const box = $('preview'); box.textContent = ''; box.classList.add('hidden');
+    if (!myTurn || previewId === null || mode) return;
+    const c = view.hand.find((x) => x.id === previewId); if (!c) return;
+    const def = catalog.cards[c.type]; const why = whyNot(c, me);
+    box.classList.remove('hidden');
+    const info = el('div', 'pv-info');
+    info.append(el('div', 'pv-t', `${def.icon} ${def.name}`), el('div', 'pv-d', def.desc));
+    info.append(el('div', 'pv-h', 'كيف؟ ' + HOWTO[c.type]));
+    box.append(info);
+    const btns = el('div', 'pv-b');
+    if (why) btns.append(el('div', 'pv-why', '🚫 لا يمكن الآن: ' + why));
+    else {
+      const go = el('button', 'primary', needsTarget(c) ? '🎯 العب (اختر الهدف)' : '▶ العب الآن'); go.style.width = 'auto';
+      go.onclick = () => { previewId = null; if (needsTarget(c)) { sel = c; renderGame(); } else act({ type: 'play', cardId: c.id }); };
+      btns.append(go);
+    }
+    const x = el('button', '', 'إلغاء'); x.onclick = () => { previewId = null; renderGame(); }; btns.append(x);
+    box.append(btns);
   }
 
   // لماذا لا يمكن لعب الكرت الآن؟ (null = يمكن)
