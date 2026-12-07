@@ -326,3 +326,15 @@ button.ghost:hover:not(:disabled){background:#ffffff14}
 .mk-it.taken > :first-child{opacity:.55}
 .mk-who{font-size:.8rem;color:#ddd}
 .mk-it.taken .mk-who{color:#8fd48f;font-weight:700}
+
+#voiceFab{position:fixed;left:10px;bottom:calc(50% - 30px);z-index:45;border-radius:26px;border:2px solid var(--sand2);background:#2a1d12ee;color:#fff;font-size:1rem;padding:8px 12px;box-shadow:0 4px 14px #0008}
+#voiceFab.live{border-color:#6c6;box-shadow:0 0 12px #6c68}
+#voicePanel{position:fixed;left:10px;bottom:calc(50% + 20px);z-index:45;background:var(--bg2);border:2px solid var(--sand2);border-radius:14px;padding:10px;width:min(260px,80vw);max-height:50vh;overflow:auto;box-shadow:0 8px 24px #000a}
+#voicePanel .vp-t{display:block;color:var(--accent);margin-bottom:6px}
+.vp-row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #fff2}
+#voicePanel .btns{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+#audioBox{position:absolute;width:0;height:0;overflow:hidden}
+.seat .seat-i{position:absolute;top:-6px;left:-6px;width:22px;height:22px;border-radius:50%;border:1px solid var(--sand2);background:#2a1d12;color:var(--accent);font-size:.75rem;padding:0;line-height:20px;cursor:pointer}
+.pinfo{text-align:center}.pinfo .pi-i{font-size:3.2rem}
+.rolelist small.sub{display:block;opacity:.75}
+body.in-lobby #voiceFab{top:10px;bottom:auto}body.in-lobby #voicePanel{top:58px;bottom:auto}

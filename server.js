@@ -34,7 +34,7 @@ const server = http.createServer((req, res) => {
   function notFound() { res.writeHead(404); res.end('Not found'); }
 });
 
-const wss = new WebSocketServer({ server, maxPayload: 8 * 1024 });
+const wss = new WebSocketServer({ server, maxPayload: 64 * 1024 });
 
 const rooms = new Map();    // code -> room
 const byToken = new Map();  // token -> {room, member}
@@ -53,8 +53,20 @@ function lobbyView(room) {
     code: room.code,
     started: !!room.game,
     speed: room.speed,
-    members: room.members.map((m, i) => ({ i, name: m.name, bot: m.bot, host: m.token === room.host, connected: m.bot || !!m.ws })),
+    members: room.members.map((m, i) => ({ i, id: m.bot ? null : vid(m), name: m.name, bot: m.bot, host: m.token === room.host, connected: m.bot || !!m.ws })),
   };
+}
+
+// ---------- المحادثة الصوتية (الإشارة فقط؛ الصوت نفسه نظير-إلى-نظير) ----------
+const ICE = (() => { try { return JSON.parse(process.env.ICE_SERVERS); } catch { return [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }]; } })();
+const vid = (m) => (m.vid = m.vid || crypto.randomBytes(4).toString('hex'));
+function voiceBroadcast(room) {
+  const peers = [...(room.voice || [])].map((m) => ({ id: vid(m), name: m.name, seq: m.vseq, hostMuted: !!m.hostMuted, selfMuted: !!m.selfMuted }));
+  const host = room.members.find((m) => m.token === room.host);
+  room.members.forEach((m) => send(m.ws, { t: 'voice', peers, you: vid(m), host: host ? vid(host) : null, inVoice: !!(room.voice && room.voice.has(m)) }));
+}
+function leaveVoice(room, m) {
+  if (room.voice && room.voice.delete(m)) { m.selfMuted = false; voiceBroadcast(room); }
 }
 
 function broadcast(room) {
@@ -143,6 +155,7 @@ wss.on('connection', (ws) => {
     if (!c) return;
     if (c.member.ws === ws) c.member.ws = null;
     const room = c.room;
+    leaveVoice(room, c.member);
     if (!room.game) {
       // في اللوبي: مهلة سماح 60 ثانية قبل الحذف (تحديث الصفحة أو قفل الهاتف)
       const m = c.member;
@@ -159,15 +172,18 @@ function removeFromLobby(room, member) {
   byToken.delete(member.token);
   if (!room.members.some((m) => !m.bot)) { rooms.delete(room.code); return; }
   if (room.host === member.token) room.host = room.members.find((m) => !m.bot).token;
-  broadcast(room);
+  broadcast(room); voiceBroadcast(room);
 }
 
 function attach(ws, room, member) {
   clearTimeout(member.grace);
   if (member.ws && member.ws !== ws) { member.ws.ctx = null; try { member.ws.close(); } catch {} }
+  leaveVoice(room, member);
   member.ws = ws;
   ws.ctx = { room, member };
   send(ws, { t: 'hello', token: member.token, code: room.code });
+  send(ws, { t: 'ice', ice: ICE });
+  voiceBroadcast(room);
 }
 
 function handle(ws, msg) {
@@ -238,19 +254,65 @@ function handle(ws, msg) {
       if (!r.ok) return send(ws, { t: 'err', msg: r.err });
       return tick(room);
     }
-    case 'again': { // العودة إلى اللوبي بعد انتهاء اللعبة (المضيف)
-      if (!c || !c.room.game || c.room.game.winner === null || c.room.host !== c.member.token) return;
-      clearTimeout(c.room.timer);
-      c.room.game = null;
-      return broadcast(c.room);
+    case 'again': { // العودة إلى اللوبي بعد انتهاء اللعبة (المضيف، أو أي لاعب إذا غاب المضيف)
+      if (!c || !c.room.game || c.room.game.winner === null) return;
+      const room = c.room;
+      const hostM = room.members.find((m) => m.token === room.host);
+      if (room.host !== c.member.token) {
+        if (hostM && hostM.ws && !hostM.left) return send(ws, { t: 'err', msg: 'زر العودة للمضيف فقط، انتظره قليلًا' });
+        room.host = c.member.token; // المضيف غائب: ينتقل الدور لمن ضغط
+      }
+      clearTimeout(room.timer); clearTimeout(room.pickForce); room.pickForce = null;
+      room.game = null;
+      room.members = room.members.filter((m) => !m.left);
+      room.members.forEach((m) => { if (!m.bot && !m.ws) { m.grace = setTimeout(() => { if (!m.ws) removeFromLobby(room, m); }, 60000); } });
+      return broadcast(room);
+    }
+    case 'transferHost': {
+      if (!c || c.room.host !== c.member.token) return;
+      const room = c.room;
+      const t = room.members.find((x) => !x.bot && !x.left && x.ws && vid(x) === msg.id);
+      if (!t || t === c.member) return send(ws, { t: 'err', msg: 'لا يمكن نقل الإدارة لهذا اللاعب' });
+      room.host = t.token;
+      room.members.forEach((m) => send(m.ws, { t: 'toast', msg: `${t.name} أصبح المضيف 👑` }));
+      broadcast(room); voiceBroadcast(room);
+      return;
+    }
+    case 'voice': {
+      if (!c) return;
+      const room = c.room, m = c.member;
+      room.voice = room.voice || new Set();
+      if (msg.op === 'join') { if (!room.voice.has(m)) { m.vseq = (room.vseq = (room.vseq || 0) + 1); room.voice.add(m); } return voiceBroadcast(room); }
+      if (msg.op === 'leave') return leaveVoice(room, m);
+      if (!room.voice.has(m)) return;
+      if (msg.op === 'selfmute') { m.selfMuted = !!msg.on; return voiceBroadcast(room); }
+      if (msg.op === 'mute') {
+        if (room.host !== m.token) return;
+        const t = [...room.voice].find((x) => vid(x) === msg.id);
+        if (!t || t.token === room.host) return;
+        t.hostMuted = !!msg.on;
+        return voiceBroadcast(room);
+      }
+      return;
+    }
+    case 'rtc': {
+      if (!c || !c.room.voice || !c.room.voice.has(c.member)) return;
+      const t = [...c.room.voice].find((x) => vid(x) === msg.to);
+      if (t && t !== c.member) send(t.ws, { t: 'rtc', from: vid(c.member), data: msg.data });
+      return;
     }
     case 'leave': {
       if (!c) return;
       const { room, member } = c;
       ws.ctx = null;
       member.ws = null;
+      leaveVoice(room, member);
       if (!room.game) removeFromLobby(room, member);
-      else { member.bot = true; member.name += ' (غادر)'; byToken.delete(member.token); broadcast(room); schedule(room); destroyIfEmpty(room); }
+      else {
+        member.bot = true; member.left = true; member.name += ' (غادر)'; byToken.delete(member.token);
+        if (room.host === member.token) { const h = room.members.find((x) => !x.bot && x.ws); if (h) room.host = h.token; }
+        broadcast(room); schedule(room); destroyIfEmpty(room); voiceBroadcast(room);
+      }
       return send(ws, { t: 'gone' });
     }
     default: break;
@@ -265,4 +327,4 @@ setInterval(() => {
 if (require.main === module) {
   server.listen(PORT, () => console.log(`بارود وسراب تعمل على المنفذ ${PORT}`));
 }
-module.exports = { server, wss };
+module.exports = { server, wss, rooms };

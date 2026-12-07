@@ -13,16 +13,16 @@
   let introPending = false;
   let previewId = null;
   let seenEv = null, flash = null, bannerT = null;
-  const APP_VERSION = '1.7.2';
+  const APP_VERSION = '1.8.1';
   let serverVer = null, serverBuild = null;
   const token = () => localStorage.getItem('pm-token');
 
   // ---------- الاتصال ----------
   function connect() {
     ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
-    ws.onopen = () => { if (token()) send({ t: 'rejoin', token: token() }); };
+    ws.onopen = () => { if (token()) send({ t: 'rejoin', token: token() }); if (voice.on) setTimeout(() => voiceJoin(true), 400); };
+    ws.onclose = () => { voiceReset(false); setTimeout(connect, 1500); };
     ws.onmessage = (ev) => onMsg(JSON.parse(ev.data));
-    ws.onclose = () => { setTimeout(connect, 1500); };
   }
   const send = (m) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
   const act = (a) => send({ t: 'act', a });
@@ -31,10 +31,14 @@
     switch (m.t) {
       case 'catalog': catalog = m; if (m.version) { serverVer = m.version; serverBuild = m.build; } renderVersion(); break;
       case 'hello': localStorage.setItem('pm-token', m.token); break;
-      case 'gone': localStorage.removeItem('pm-token'); view = null; show('home'); break;
+      case 'gone': localStorage.removeItem('pm-token'); view = null; lobbyInfo = null; voiceReset(true); $('modal').classList.add('hidden'); helpOpen = false; show('home'); renderVoice(); break;
+      case 'toast': toast(m.msg); break;
+      case 'ice': voice.ice = m.ice; break;
+      case 'voice': onVoice(m); break;
+      case 'rtc': onRtc(m); break;
       case 'err': toast(m.msg); if (/ارمِ \d/.test(m.msg)) setMode('discard'); break;
-      case 'lobby': lobbyInfo = m.room; you = m.you; view = null; renderLobby(); show('lobby'); closeModal(); break;
-      case 'game': view = m.view; $('speedGame').classList.toggle('hidden', !m.host); if (m.speed) $('speedGame').value = m.speed; if (view.ver) { serverVer = view.ver; serverBuild = view.build; renderVersion(); } if (view.winner === null && view.phase !== 'pick' && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); break;
+      case 'lobby': lobbyInfo = m.room; you = m.you; view = null; renderLobby(); show('lobby'); closeModal(); renderVoice(); break;
+      case 'game': you = m.host ? 'host' : 'guest'; view = m.view; $('speedGame').classList.toggle('hidden', !m.host); if (m.speed) $('speedGame').value = m.speed; if (view.ver) { serverVer = view.ver; serverBuild = view.build; renderVersion(); } if (view.winner === null && view.phase !== 'pick' && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); renderVoice(); break;
       default: break;
     }
   }
@@ -88,6 +92,7 @@
       li.append(el('span', 'nm2', m.name));
       if (m.host) li.append(el('span', 'tag host', 'المضيف'));
       else if (m.bot) li.append(el('span', 'tag', 'بوت'));
+      if (you === 'host' && !m.host && !m.bot && m.connected && m.id) { const tb = el('button', 'small', '👑 نقل الإدارة'); tb.onclick = () => { if (confirm(`نقل الإدارة إلى ${m.name}؟`)) send({ t: 'transferHost', id: m.id }); }; li.append(tb); }
       else if (!m.connected) li.append(el('span', 'tag off', 'منقطع'));
       ul.append(li);
     }
@@ -247,6 +252,20 @@
     box.append(w);
   }
 
+  // ميزة شخصية أي لاعب
+  function showPlayerInfo(p) {
+    const ch = catalog.chars[p.char];
+    const box = openModal();
+    const top = el('div', 'pinfo'); top.append(el('div', 'pi-i', ch.icon), el('h3', '', p.name), el('b', '', ch.name));
+    box.append(top);
+    box.append(el('p', '', `❤️ الحياة: ${p.hp} / ${p.maxHp}` + (p.alive ? '' : ' (سقط)')));
+    box.append(el('p', '', '⚡ الميزة: ' + ch.desc));
+    box.append(el('p', 'sub', p.role ? `المنصب: ${catalog.roles[p.role].name}` : 'المنصب: سرّي'));
+    if (p.table.length) box.append(el('p', '', '🎒 على الطاولة: ' + p.table.map((c) => catalog.cards[c.type].icon + ' ' + catalog.cards[c.type].name).join('، ')));
+    if (p.dist !== null && p.seat !== view.me) box.append(el('p', 'sub', `📏 المسافة إليه: ${p.dist}`));
+    const b = el('button', 'primary', 'إغلاق'); b.style.cssText = 'width:auto;margin-top:10px'; b.onclick = closeModal; box.append(b);
+  }
+
   function renderSeats(me, pd) {
     const host = $('seats'); host.textContent = '';
     const n = view.players.length;
@@ -266,6 +285,8 @@
         if (p.seat === flash.target) s.classList.add('flash-target');
       }
       if (targetable(p.seat)) { s.classList.add('targetable'); s.onclick = () => chooseTarget(p); }
+      else s.onclick = () => showPlayerInfo(p);
+      const inf = el('button', 'seat-i', 'ⓘ'); inf.title = 'ميزة الشخصية'; inf.onclick = (e) => { e.stopPropagation(); showPlayerInfo(p); }; s.append(inf);
       s.style.left = x + '%'; s.style.top = y + '%';
       s.append(el('div', 'av', ch.icon));
       s.append(el('div', 'nm', (p.bot ? '🤖 ' : '') + p.name + (view.conn && !view.conn[p.seat] ? ' 📴' : '')));
@@ -554,7 +575,7 @@
   $('modal').addEventListener('click', (e) => { if (e.target === $('modal') && !(view && view.winner !== null)) closeModal(); });
 
   function renderModals(me, pd) {
-    if (helpOpen) return;
+    if (helpOpen && view.winner === null) return;
     const box = $('modalBox');
     // نهاية اللعبة
     if (view.winner !== null) {
@@ -564,7 +585,9 @@
       const tbl = el('table', 'rolelist');
       for (const p of view.players) {
         const tr = el('tr');
-        tr.append(el('td', '', catalog.chars[p.char].icon + ' ' + p.name), el('td', '', catalog.roles[p.role].name), el('td', '', p.alive ? 'حيّ' : 'سقط'));
+        const cc = catalog.chars[p.char];
+        const t1 = el('td'); t1.append(el('div', '', cc.icon + ' ' + p.name), el('small', 'sub', cc.name + ' — ' + cc.desc));
+        tr.append(t1, el('td', '', catalog.roles[p.role].name), el('td', '', p.alive ? 'حيّ' : 'سقط'));
         tbl.append(tr);
       }
       box.append(tbl);
@@ -573,7 +596,7 @@
       again.onclick = () => send({ t: 'again' });
       const leave = el('button', '', 'خروج'); leave.onclick = () => send({ t: 'leave' });
       btns.append(again, leave); box.append(btns);
-      box.append(el('p', 'sub', 'زر العودة للمضيف فقط.'));
+      box.append(el('p', 'sub', you === 'host' ? 'اضغط «العودة إلى الغرفة» لتعيد الجميع إلى الغرفة.' : 'يعيدكم المضيف إلى الغرفة، وسترجعون تلقائيًا. أو اضغط «خروج».'));
       $('modal').classList.remove('hidden');
       return;
     }
@@ -639,6 +662,10 @@
   ];
 
   const CHANGELOG = [
+    'يمكن للمضيف نقل الإدارة إلى لاعب آخر من الغرفة (👑 نقل الإدارة).',
+    'محادثة صوتية داخل الغرفة (زر 🎙️)، ويستطيع المضيف كتم أي لاعب.',
+    'اضغط على أي لاعب (أو ⓘ) لترى ميزة شخصيته، وتظهر الميزات في شاشة النهاية.',
+    'إصلاح أزرار «العودة» و«خروج» بعد انتهاء اللعبة.',
     'سوق الواحة: تبقى كروت السوق ظاهرة للجميع مع من اختار ماذا، وتبقى بضع ثوانٍ بعد اختيار آخر لاعب.',
     'اختيار الشخصية: يُسلَّم لكل لاعب شخصيتان في بداية اللعبة ليختار إحداهما، قبل أن يظهر له منصبه.',
     'فتيل السراب عاد لوضعه الطبيعي: يوضع أمامك فقط.',
@@ -785,4 +812,130 @@
   }
 
   connect();
+
+  // ---------- المحادثة الصوتية (WebRTC شبكة كاملة بين اللاعبين) ----------
+  const voice = window.__voice = { on: false, stream: null, state: null, pcs: {}, ice: null, wantJoin: false };
+  const iceCfg = () => ({ iceServers: voice.ice || [{ urls: 'stun:stun.l.google.com:19302' }] });
+  const myMuted = () => { const me = voice.state && voice.state.peers.find((p) => p.id === voice.state.you); return !!(me && (me.hostMuted || me.selfMuted)); };
+
+  async function voiceJoin(silent) {
+    try {
+      if (!voice.stream) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('المتصفح لا يدعم الصوت (يلزم اتصال آمن https)');
+        voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+      }
+      voice.on = true;
+      send({ t: 'voice', op: 'join' });
+      applyMute(); renderVoice();
+      if (!silent) toast('انضممت إلى المحادثة الصوتية 🎙️');
+    } catch (e) { voice.on = false; toast('تعذّر الوصول للميكروفون — اسمح به من إعدادات المتصفح'); renderVoice(); }
+  }
+  function voiceReset(full) {
+    for (const id of Object.keys(voice.pcs)) closePeer(id);
+    if (full) { voice.on = false; if (voice.stream) voice.stream.getTracks().forEach((t) => t.stop()); voice.stream = null; voice.state = null; }
+  }
+  function voiceLeave() { send({ t: 'voice', op: 'leave' }); voiceReset(true); renderVoice(); }
+  function applyMute() {
+    if (voice.stream) voice.stream.getAudioTracks().forEach((t) => { t.enabled = !myMuted(); });
+    if (voice.state) for (const p of voice.state.peers) {
+      const e = voice.pcs[p.id]; if (e && e.audio) e.audio.muted = p.hostMuted || p.selfMuted;
+    }
+  }
+  function closePeer(id) {
+    const e = voice.pcs[id]; if (!e) return;
+    try { e.pc.close(); } catch {}
+    if (e.audio) e.audio.remove();
+    delete voice.pcs[id];
+  }
+  function makePeer(id) {
+    const pc = new RTCPeerConnection(iceCfg());
+    const e = { pc, audio: null, pend: [], remoteSet: false };
+    voice.pcs[id] = e;
+    if (voice.stream) voice.stream.getTracks().forEach((t) => pc.addTrack(t, voice.stream));
+    pc.onicecandidate = (ev) => { if (ev.candidate) send({ t: 'rtc', to: id, data: { ice: ev.candidate } }); };
+    pc.ontrack = (ev) => {
+      if (!e.audio) { e.audio = document.createElement('audio'); e.audio.autoplay = true; e.audio.setAttribute('playsinline', ''); $('audioBox').append(e.audio); }
+      e.audio.srcObject = ev.streams[0]; e.audio.play().catch(() => {}); applyMute();
+    };
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') { closePeer(id); setTimeout(syncPeers, 1500); } };
+    return e;
+  }
+  async function callPeer(id) {
+    const e = makePeer(id);
+    const offer = await e.pc.createOffer();
+    await e.pc.setLocalDescription(offer);
+    send({ t: 'rtc', to: id, data: { sdp: e.pc.localDescription } });
+  }
+  function syncPeers() {
+    const st = voice.state; if (!voice.on || !st || !st.inVoice) return;
+    const me = st.peers.find((p) => p.id === st.you);
+    for (const p of st.peers) {
+      if (p.id === st.you || voice.pcs[p.id]) continue;
+      if (me && p.seq < me.seq) callPeer(p.id).catch(() => closePeer(p.id)); // الأحدث هو من يتصل
+    }
+    for (const id of Object.keys(voice.pcs)) if (!st.peers.some((p) => p.id === id)) closePeer(id);
+  }
+  function onVoice(m) {
+    voice.state = m;
+    if (voice.on && voice.stream && !m.inVoice) { if (!voice.rejoin) { voice.rejoin = true; send({ t: 'voice', op: 'join' }); } } else voice.rejoin = false;
+    syncPeers(); applyMute(); renderVoice();
+  }
+  async function onRtc(m) {
+    const d = m.data || {}; let e = voice.pcs[m.from];
+    try {
+      if (d.sdp) {
+        if (d.sdp.type === 'offer') {
+          if (!voice.on) return;
+          if (e) closePeer(m.from);
+          e = makePeer(m.from);
+          await e.pc.setRemoteDescription(d.sdp); e.remoteSet = true;
+          for (const c of e.pend) await e.pc.addIceCandidate(c).catch(() => {}); e.pend = [];
+          const ans = await e.pc.createAnswer(); await e.pc.setLocalDescription(ans);
+          send({ t: 'rtc', to: m.from, data: { sdp: e.pc.localDescription } });
+        } else if (e) {
+          await e.pc.setRemoteDescription(d.sdp); e.remoteSet = true;
+          for (const c of e.pend) await e.pc.addIceCandidate(c).catch(() => {}); e.pend = [];
+        }
+      } else if (d.ice && e) {
+        if (e.remoteSet) await e.pc.addIceCandidate(d.ice).catch(() => {}); else e.pend.push(d.ice);
+      }
+    } catch (err) { /* تجاهل */ }
+  }
+
+  function renderVoice() {
+    const inRoom = !!(lobbyInfo || view);
+    const fab = $('voiceFab'), panel = $('voicePanel');
+    fab.classList.toggle('hidden', !inRoom);
+    document.body.classList.toggle('in-lobby', !view);
+    if (!inRoom) { panel.classList.add('hidden'); return; }
+    const st = voice.state, n = st ? st.peers.length : 0;
+    fab.textContent = (voice.on ? (myMuted() ? '🔇' : '🎙️') : '🎧') + (n ? ' ' + n : '');
+    fab.classList.toggle('live', voice.on);
+    if (panel.classList.contains('hidden')) return;
+    panel.textContent = '';
+    panel.append(el('b', 'vp-t', '🎙️ المحادثة الصوتية'));
+    if (!st || !st.peers.length) panel.append(el('div', 'sub', 'لا أحد في المحادثة بعد.'));
+    const amHost = st && st.host === st.you;
+    for (const p of (st ? st.peers : [])) {
+      const row = el('div', 'vp-row');
+      const mu = p.hostMuted || p.selfMuted;
+      row.append(el('span', '', (mu ? '🔇 ' : '🎙️ ') + (p.id === st.you ? 'أنت' : p.name) + (p.hostMuted ? ' (كتمه المضيف)' : '')));
+      if (amHost && p.id !== st.you) {
+        const b = el('button', 'small', p.hostMuted ? 'إلغاء الكتم' : 'كتم'); b.onclick = () => send({ t: 'voice', op: 'mute', id: p.id, on: !p.hostMuted });
+        row.append(b);
+      }
+      panel.append(row);
+    }
+    const btns = el('div', 'btns');
+    if (!voice.on) { const j = el('button', 'primary', 'انضمام بالصوت'); j.style.width = 'auto'; j.onclick = () => voiceJoin(); btns.append(j); }
+    else {
+      const me = st && st.peers.find((p) => p.id === st.you);
+      if (me && me.hostMuted) panel.append(el('div', 'sub', 'كتمك المضيف.'));
+      else { const mb = el('button', '', me && me.selfMuted ? '🎙️ تشغيل الميكروفون' : '🔇 كتم نفسي'); mb.onclick = () => send({ t: 'voice', op: 'selfmute', on: !(me && me.selfMuted) }); btns.append(mb); }
+      const lv = el('button', '', 'خروج من الصوت'); lv.onclick = voiceLeave; btns.append(lv);
+    }
+    panel.append(btns);
+  }
+  $('voiceFab').onclick = () => { $('voicePanel').classList.toggle('hidden'); renderVoice(); };
+
 })();
