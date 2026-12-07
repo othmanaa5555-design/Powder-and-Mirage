@@ -1,0 +1,13 @@
+{
+  "name": "powder-and-mirage",
+  "version": "1.0.0",
+  "description": "لعبة أوراق جماعية أونلاين بأدوار سرية (4-7 لاعبين)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/sim.js 300 && node test/smoke.js"
+  },
+  "engines": { "node": ">=18" },
+  "license": "MIT",
+  "dependencies": { "ws": "^8.18.0" }
+}

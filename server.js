@@ -1,0 +1,232 @@
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+const { Game, CARD_TYPES, CHARACTERS, ROLES } = require('./game');
+const { botStep } = require('./bot');
+
+const PORT = process.env.PORT || 3000;
+const PUBLIC = path.join(__dirname, 'public');
+const TURN_MS = +process.env.TURN_MS || 45000;      // مهلة اللاعب البشري
+const AWAY_MS = +process.env.AWAY_MS || 6000;       // مهلة اللاعب المنقطع
+const BOT_MIN = +process.env.BOT_MIN || 700;
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+
+const server = http.createServer((req, res) => {
+  let p = decodeURIComponent(req.url.split('?')[0]);
+  if (p === '/') p = '/index.html';
+  const file = path.normalize(path.join(PUBLIC, p));
+  if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404); return res.end('Not found'); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(data);
+  });
+});
+
+const wss = new WebSocketServer({ server, maxPayload: 8 * 1024 });
+
+const rooms = new Map();    // code -> room
+const byToken = new Map();  // token -> {room, member}
+
+function code() {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let c;
+  do { c = Array.from({ length: 4 }, () => A[crypto.randomInt(A.length)]).join(''); } while (rooms.has(c));
+  return c;
+}
+const send = (ws, msg) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); };
+const cleanName = (s) => String(s || '').replace(/[<>]/g, '').trim().slice(0, 16) || 'لاعب';
+
+function lobbyView(room) {
+  return {
+    code: room.code,
+    started: !!room.game,
+    members: room.members.map((m, i) => ({ i, name: m.name, bot: m.bot, host: m.token === room.host, connected: m.bot || !!m.ws })),
+  };
+}
+
+function broadcast(room) {
+  if (!room.game) {
+    room.members.forEach((m) => send(m.ws, { t: 'lobby', room: lobbyView(room), you: m.token === room.host ? 'host' : 'guest' }));
+    return;
+  }
+  room.members.forEach((m, seat) => {
+    send(m.ws, { t: 'game', view: { ...room.game.view(seat), conn: room.members.map((x) => x.bot || !!x.ws) }, code: room.code });
+  });
+}
+
+function schedule(room) {
+  clearTimeout(room.timer);
+  const g = room.game;
+  if (!g || g.winner !== null) return;
+  const seat = g.actor();
+  const m = room.members[seat];
+  let delay;
+  if (m.bot) delay = BOT_MIN + Math.random() * 700;
+  else delay = m.ws ? TURN_MS : AWAY_MS;
+  room.timer = setTimeout(() => {
+    if (!m.bot) { m.afk = (m.afk || 0) + 1; g.say(`⏱️ انتهت مهلة ${m.name}، لعب البوت عنه.`); }
+    if (m.bot || g.pending) botStep(g, seat);
+    else lazyTurn(g, seat);
+    tick(room);
+  }, delay);
+}
+
+// عند انتهاء مهلة لاعب بشري في مرحلة اللعب: ارمِ الزائد وأنهِ الدور دون هجوم
+function lazyTurn(g, seat) {
+  const p = g.players[seat];
+  if (p.hand.length > p.hp) g.act(seat, { type: 'discard', cardId: p.hand[p.hand.length - 1].id });
+  else g.act(seat, { type: 'endTurn' });
+}
+
+function tick(room) { broadcast(room); schedule(room); }
+
+function destroyIfEmpty(room) {
+  if (room.members.some((m) => m.ws)) return;
+  clearTimeout(room.cleanup);
+  room.cleanup = setTimeout(() => {
+    if (room.members.some((m) => m.ws)) return;
+    clearTimeout(room.timer);
+    rooms.delete(room.code);
+    room.members.forEach((m) => byToken.delete(m.token));
+  }, 10 * 60 * 1000);
+}
+
+wss.on('connection', (ws) => {
+  ws.ctx = null; // {room, member}
+  send(ws, { t: 'catalog', cards: CARD_TYPES, chars: CHARACTERS, roles: ROLES });
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    if (!msg || typeof msg.t !== 'string') return;
+    try { handle(ws, msg); } catch (e) { console.error(e); send(ws, { t: 'err', msg: 'خطأ داخلي' }); }
+  });
+
+  ws.on('close', () => {
+    const c = ws.ctx;
+    if (!c) return;
+    if (c.member.ws === ws) c.member.ws = null;
+    const room = c.room;
+    if (!room.game) {
+      // في اللوبي: مهلة سماح 60 ثانية قبل الحذف (تحديث الصفحة أو قفل الهاتف)
+      const m = c.member;
+      broadcast(room);
+      clearTimeout(m.grace);
+      m.grace = setTimeout(() => { if (!m.ws) removeFromLobby(room, m); }, 60000);
+    } else { broadcast(room); schedule(room); destroyIfEmpty(room); }
+  });
+});
+
+function removeFromLobby(room, member) {
+  if (room.game) return;
+  room.members = room.members.filter((m) => m !== member);
+  byToken.delete(member.token);
+  if (!room.members.some((m) => !m.bot)) { rooms.delete(room.code); return; }
+  if (room.host === member.token) room.host = room.members.find((m) => !m.bot).token;
+  broadcast(room);
+}
+
+function attach(ws, room, member) {
+  clearTimeout(member.grace);
+  if (member.ws && member.ws !== ws) { member.ws.ctx = null; try { member.ws.close(); } catch {} }
+  member.ws = ws;
+  ws.ctx = { room, member };
+  send(ws, { t: 'hello', token: member.token, code: room.code });
+}
+
+function handle(ws, msg) {
+  const c = ws.ctx;
+  switch (msg.t) {
+    case 'create': {
+      if (c) return send(ws, { t: 'err', msg: 'أنت داخل غرفة بالفعل' });
+      const room = { code: code(), members: [], host: null, game: null, timer: null };
+      const member = { token: crypto.randomUUID(), name: cleanName(msg.name), ws: null, bot: false };
+      room.members.push(member); room.host = member.token;
+      rooms.set(room.code, room); byToken.set(member.token, { room, member });
+      attach(ws, room, member);
+      return broadcast(room);
+    }
+    case 'join': {
+      if (c) return send(ws, { t: 'err', msg: 'أنت داخل غرفة بالفعل' });
+      const room = rooms.get(String(msg.code || '').toUpperCase().trim());
+      if (!room) return send(ws, { t: 'err', msg: 'الغرفة غير موجودة' });
+      if (room.game) return send(ws, { t: 'err', msg: 'اللعبة بدأت بالفعل' });
+      if (room.members.length >= 7) return send(ws, { t: 'err', msg: 'الغرفة ممتلئة (7)' });
+      const member = { token: crypto.randomUUID(), name: cleanName(msg.name), ws: null, bot: false };
+      room.members.push(member); byToken.set(member.token, { room, member });
+      attach(ws, room, member);
+      return broadcast(room);
+    }
+    case 'rejoin': {
+      const e = byToken.get(String(msg.token || ''));
+      if (!e) return send(ws, { t: 'gone' });
+      attach(ws, e.room, e.member);
+      clearTimeout(e.room.cleanup);
+      broadcast(e.room); schedule(e.room);
+      return;
+    }
+    case 'addBot': {
+      if (!c || c.room.game || c.room.host !== c.member.token) return;
+      const room = c.room;
+      if (room.members.length >= 7) return;
+      const n = room.members.filter((m) => m.bot).length + 1;
+      room.members.push({ token: 'bot-' + crypto.randomUUID(), name: `بوت ${n}`, ws: null, bot: true });
+      return broadcast(room);
+    }
+    case 'removeBot': {
+      if (!c || c.room.game || c.room.host !== c.member.token) return;
+      const room = c.room;
+      for (let i = room.members.length - 1; i >= 0; i--) if (room.members[i].bot) { room.members.splice(i, 1); break; }
+      return broadcast(room);
+    }
+    case 'start': {
+      if (!c || c.room.game || c.room.host !== c.member.token) return;
+      const room = c.room;
+      if (room.members.length < 4) return send(ws, { t: 'err', msg: 'تحتاج 4 لاعبين على الأقل (يمكنك إضافة بوتات)' });
+      room.members.sort(() => Math.random() - 0.5); // ترتيب الجلوس عشوائي
+      room.game = new Game(room.members.map((m) => ({ name: m.name, bot: m.bot })));
+      return tick(room);
+    }
+    case 'act': {
+      if (!c || !c.room.game) return;
+      const room = c.room;
+      const seat = room.members.indexOf(c.member);
+      const r = room.game.act(seat, msg.a);
+      if (!r.ok) return send(ws, { t: 'err', msg: r.err });
+      return tick(room);
+    }
+    case 'again': { // العودة إلى اللوبي بعد انتهاء اللعبة (المضيف)
+      if (!c || !c.room.game || c.room.game.winner === null || c.room.host !== c.member.token) return;
+      clearTimeout(c.room.timer);
+      c.room.game = null;
+      return broadcast(c.room);
+    }
+    case 'leave': {
+      if (!c) return;
+      const { room, member } = c;
+      ws.ctx = null;
+      member.ws = null;
+      if (!room.game) removeFromLobby(room, member);
+      else { member.bot = true; member.name += ' (غادر)'; byToken.delete(member.token); broadcast(room); schedule(room); destroyIfEmpty(room); }
+      return send(ws, { t: 'gone' });
+    }
+    default: break;
+  }
+}
+
+// نبضات للكشف عن الاتصالات الميتة
+setInterval(() => {
+  wss.clients.forEach((ws) => { if (!ws.isAlive) return ws.terminate(); ws.isAlive = false; ws.ping(); });
+}, 30000);
+
+if (require.main === module) {
+  server.listen(PORT, () => console.log(`بارود وسراب تعمل على المنفذ ${PORT}`));
+}
+module.exports = { server, wss };
