@@ -1,6 +1,6 @@
 {
   "name": "powder-and-mirage",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "description": "لعبة أوراق جماعية أونلاين بأدوار سرية (4-7 لاعبين)",
   "main": "server.js",
   "scripts": {

@@ -13,6 +13,8 @@
   let introPending = false;
   let previewId = null;
   let seenEv = null, flash = null, bannerT = null;
+  const APP_VERSION = '1.4.0';
+  let serverVer = null, serverBuild = null;
   const token = () => localStorage.getItem('pm-token');
 
   // ---------- الاتصال ----------
@@ -27,12 +29,12 @@
 
   function onMsg(m) {
     switch (m.t) {
-      case 'catalog': catalog = m; break;
+      case 'catalog': catalog = m; if (m.version) { serverVer = m.version; serverBuild = m.build; } renderVersion(); break;
       case 'hello': localStorage.setItem('pm-token', m.token); break;
       case 'gone': localStorage.removeItem('pm-token'); view = null; show('home'); break;
       case 'err': toast(m.msg); if (/ارمِ \d/.test(m.msg)) setMode('discard'); break;
       case 'lobby': lobbyInfo = m.room; you = m.you; view = null; renderLobby(); show('lobby'); closeModal(); break;
-      case 'game': view = m.view; if (view.winner === null && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); break;
+      case 'game': view = m.view; if (view.ver) { serverVer = view.ver; serverBuild = view.build; renderVersion(); } if (view.winner === null && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); break;
       default: break;
     }
   }
@@ -40,6 +42,12 @@
   function show(id) { for (const s of document.querySelectorAll('.screen')) s.classList.toggle('hidden', s.id !== id); }
   let toastT;
   function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2200); }
+
+  function renderVersion() {
+    const stale = serverVer && serverVer !== APP_VERSION;
+    const txt = `الإصدار ${APP_VERSION}` + (serverBuild ? ` · تحديث ${serverBuild}` : '') + (stale ? ` ⚠️ الخادم ${serverVer}` : '');
+    document.querySelectorAll('.verbox').forEach((e) => { e.textContent = txt; e.classList.toggle('stale', !!stale); e.title = stale ? 'نسخة الواجهة تختلف عن نسخة الخادم. أعد رفع كل الملفات أو حدّث الصفحة.' : ''; });
+  }
 
   // ---------- الرئيسية واللوبي ----------
   $('name').value = localStorage.getItem('pm-name') || '';
@@ -556,6 +564,14 @@
     { em: '📏', t: 'المسافة والمدى', b: ['الرقم بجانب 📏 هو بُعد اللاعب عنك.', 'سلاحك الأول يصيب من هو على مسافة 1 فقط (الجار).', 'الأسلحة (🔫 🎯) تزيد المدى، وناقة الصحراء تُبعدك عن الآخرين.', 'اضغط مطولًا على أي كرت لتقرأ شرحه، وزر «📚 دليل» يعرض كل الكروت والشخصيات.'] },
   ];
 
+  const CHANGELOG = [
+    'عرض رقم الإصدار وتاريخ التحديث (هذه الميزة).',
+    'لافتة تُظهر الكرت الذي لعبه الآخرون ومن استهدفوا، مع سطر «آخر حركة» ثابت.',
+    'معاينة الكرت قبل لعبه (زر «العب الآن»)، وفئات ملونة على الكروت.',
+    'شريط إرشاد يخبرك بما تفعله الآن، وجولة تعليمية، وزر «📚 دليل».',
+    'إصلاح عرض اليد على الهاتف عند كثرة الكروت.',
+  ];
+
   const ROLE_INTRO = {
     warden: { icon: '🤠', goal: 'أنت الحارس. الجميع يعرف دورك. هدفك: أسقط كل الغزاة والمتجوّل.', tip: 'معاونوك سرّيون ولا تعرفهم. لا تُطلق النار على من لا تتأكد منه، فإن أسقطتَ معاونًا تخسر كل كروتك!' },
     guard: { icon: '🛡️', goal: 'أنت المعاون. هدفك: احمِ الحارس وأسقط الغزاة والمتجوّل.', tip: 'الحارس معروف (شارة الحارس). ساعده بالكروت ولا تطلق عليه النار.' },
@@ -626,7 +642,7 @@
   function showGuide(tab) {
     const box = openModal();
     const tabs = el('div', 'tabs');
-    [['rules', '📖 القواعد'], ['cards', '🃏 الكروت'], ['chars', '🎭 الشخصيات']].forEach(([k, label]) => {
+    [['rules', '📖 القواعد'], ['cards', '🃏 الكروت'], ['chars', '🎭 الشخصيات'], ['new', '🆕 الجديد']].forEach(([k, label]) => {
       const t = el('button', k === tab ? 'on' : '', label); t.onclick = () => showGuide(k); tabs.append(t);
     });
     box.append(tabs);
@@ -641,6 +657,12 @@
         const row = el('div', 'glo'); row.append(el('div', 'gi', def.icon));
         const d = el('div'); d.append(el('b', '', def.name), el('small', '', def.desc), el('small', '', 'كيف؟ ' + HOWTO[type])); row.append(d); box.append(row);
       }
+    } else if (tab === 'new') {
+      box.append(el('h3', '', `الإصدار ${APP_VERSION}` + (serverBuild ? ` — ${serverBuild}` : '')));
+      if (serverVer && serverVer !== APP_VERSION) box.append(el('p', 'sub', `⚠️ نسخة الخادم (${serverVer}) تختلف عن الواجهة (${APP_VERSION}). ارفع كل ملفات التحديث ثم حدّث الصفحة.`));
+      const ul = el('ul');
+      CHANGELOG.forEach((t) => ul.append(el('li', '', t)));
+      box.append(ul);
     } else {
       for (const ch of Object.values(catalog.chars)) {
         const row = el('div', 'glo'); row.append(el('div', 'gi', ch.icon));

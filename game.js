@@ -4,6 +4,9 @@
  * الخادم هو المرجع الوحيد للحالة. العملاء يستلمون نسخة مفلترة (view).
  */
 
+const VERSION = '1.4.0';
+const BUILD = '2026-12-07';
+
 const SUITS = ['♠', '♥', '♦', '♣'];
 
 const CARD_TYPES = {
@@ -705,6 +708,8 @@ class Game {
     }
     return {
       id: this.id,
+      ver: VERSION,
+      build: BUILD,
       last: this.lastEvent,
       me: seat,
       turn: this.turn,
@@ -741,4 +746,4 @@ const ok = () => ({ ok: true });
 const fail = (err) => ({ ok: false, err });
 function rankLabel(r) { return r <= 10 ? String(r) : { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[r]; }
 
-module.exports = { Game, CARD_TYPES, CHARACTERS, ROLES, SUITS, rankLabel };
+module.exports = { VERSION, BUILD, Game, CARD_TYPES, CHARACTERS, ROLES, SUITS, rankLabel };

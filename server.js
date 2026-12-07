@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { Game, CARD_TYPES, CHARACTERS, ROLES } = require('./game');
+const { Game, CARD_TYPES, CHARACTERS, ROLES, VERSION, BUILD } = require('./game');
 const { botStep } = require('./bot');
 
 const PORT = process.env.PORT || 3000;
@@ -102,7 +102,7 @@ function destroyIfEmpty(room) {
 
 wss.on('connection', (ws) => {
   ws.ctx = null; // {room, member}
-  send(ws, { t: 'catalog', cards: CARD_TYPES, chars: CHARACTERS, roles: ROLES });
+  send(ws, { t: 'catalog', cards: CARD_TYPES, chars: CHARACTERS, roles: ROLES, version: VERSION, build: BUILD });
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
 
