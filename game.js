@@ -96,6 +96,7 @@ class Game {
     this.atk = null;
     this.version = 0;
     this.turnNo = 0;
+    this.id = Math.random().toString(36).slice(2, 10);
 
     // الأوراق
     const list = [];
@@ -687,6 +688,7 @@ class Game {
       }
     }
     return {
+      id: this.id,
       me: seat,
       turn: this.turn,
       winner: this.winner,

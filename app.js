@@ -10,6 +10,7 @@
   let mode = null;         // 'discard' | 'heal'
   let healPick = [];
   let helpOpen = false;
+  let introPending = false;
   const token = () => localStorage.getItem('pm-token');
 
   // ---------- الاتصال ----------
@@ -29,7 +30,7 @@
       case 'gone': localStorage.removeItem('pm-token'); view = null; show('home'); break;
       case 'err': toast(m.msg); if (/ارمِ \d/.test(m.msg)) setMode('discard'); break;
       case 'lobby': lobbyInfo = m.room; you = m.you; view = null; renderLobby(); show('lobby'); closeModal(); break;
-      case 'game': view = m.view; renderGame(); show('game'); break;
+      case 'game': view = m.view; if (view.winner === null && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); break;
       default: break;
     }
   }
@@ -49,7 +50,7 @@
   $('btnStart').onclick = () => send({ t: 'start' });
   $('btnLeave').onclick = () => send({ t: 'leave' });
   $('btnLeave2').onclick = () => { if (confirm('تريد الخروج؟ سيكمل بوت مكانك.')) send({ t: 'leave' }); };
-  $('btnHelp').onclick = $('btnHelp2').onclick = showHelp;
+  $('btnHelp').onclick = $('btnHelp2').onclick = () => showGuide('rules');
 
   function renderLobby() {
     $('roomCode').textContent = lobbyInfo.code;
@@ -135,7 +136,9 @@
     renderMyTable(me);
     renderActions(me, myTurn);
     renderHand(me, myTurn, pd);
+    renderGuide(me, pd, myTurn);
     renderModals(me, pd);
+    maybeIntro();
   }
 
   function renderSeats(me, pd) {
@@ -165,7 +168,7 @@
       if (p.dist !== null) meta.append(el('span', '', `📏 ${p.dist}`));
       s.append(meta);
       if (p.role) s.append(el('span', 'role ' + p.role, catalog.roles[p.role].name));
-      else if (p.alive) s.append(el('span', 'role hidden-r', '؟'));
+      else if (p.alive) { const q = el('span', 'role hidden-r', 'دور سرّي'); s.append(q); }
       if (p.table.length) {
         const g = el('div', 'gear');
         for (const c of p.table) { const e = el('span', '', catalog.cards[c.type].icon); e.title = catalog.cards[c.type].name; g.append(e); }
@@ -229,7 +232,7 @@
 
   function renderMyTable(me) {
     const t = $('myTable'); t.textContent = '';
-    for (const c of me.table) t.append(cardEl(c, { mini: true }));
+    for (const c of me.table) { const e = cardEl(c, { mini: true }); bindCard(e, c, null); t.append(e); }
   }
 
   function renderActions(me, myTurn) {
@@ -255,16 +258,56 @@
     for (const c of view.hand) {
       const d = cardEl(c);
       const responding = pd && pd.actor === view.me && ['respond', 'faceoff', 'dying'].includes(pd.type);
+      let tap = null;
       if (responding) {
-        if (canRespond(c)) { d.classList.add('ok'); d.onclick = () => act({ type: 'card', cardId: c.id }); }
+        if (canRespond(c)) { d.classList.add('ok'); tap = () => act({ type: 'card', cardId: c.id }); }
         else d.classList.add('dim');
       } else if (myTurn) {
         if (sel && sel.id === c.id) d.classList.add('sel');
         if (healPick.includes(c.id)) d.classList.add('sel');
-        d.onclick = () => onHandClick(c);
+        const why = (mode || (sel && sel.id === c.id)) ? null : whyNot(c, me);
+        if (why) { d.classList.add('dim'); d.append(el('div', 'why', why)); tap = () => toast(why); }
+        else { d.classList.add('ok'); tap = () => onHandClick(c); }
       } else d.classList.add('dim');
+      bindCard(d, c, tap);
       h.append(d);
     }
+  }
+
+  // لماذا لا يمكن لعب الكرت الآن؟ (null = يمكن)
+  function whyNot(c, me) {
+    const others = view.players.filter((p) => p.alive && p.seat !== view.me);
+    const jana = me.char === 'jana';
+    const t = (c.type === 'dodge' && jana) ? 'strike' : c.type;
+    switch (t) {
+      case 'dodge': return 'للرد فقط';
+      case 'strike': {
+        const unlimited = me.char === 'dash' || me.table.some((x) => x.type === 'sling');
+        if (view.strikes >= 1 && !unlimited) return 'طلقة واحدة بالدور';
+        if (!others.some((p) => p.dist <= view.range)) return 'لا هدف ضمن المدى';
+        return null;
+      }
+      case 'tonic':
+        if (me.hp >= me.maxHp) return 'حياتك كاملة';
+        if (view.players.filter((p) => p.alive).length <= 2) return 'لا يعمل الآن';
+        return null;
+      case 'snatch': return others.some((p) => p.dist <= 1 && (p.handCount || p.table.length)) ? null : 'لا هدف قريب';
+      case 'disarm': return others.some((p) => p.handCount || p.table.length) ? null : 'لا كروت لديهم';
+      case 'shackles': return others.some((p) => p.role !== 'warden' && !p.table.some((x) => x.type === 'shackles')) ? null : 'لا هدف';
+      case 'camel': case 'spyglass': case 'ward': case 'keg':
+        return me.table.some((x) => x.type === c.type) ? 'لديك مثله' : null;
+      default: return null;
+    }
+  }
+
+  // نقرة = تنفيذ، ضغطة مطوّلة = شرح الكرت
+  function bindCard(d, card, tap) {
+    let timer = null; d._long = false;
+    const clear = () => { clearTimeout(timer); timer = null; };
+    d.addEventListener('pointerdown', () => { d._long = false; clear(); timer = setTimeout(() => { d._long = true; showCardInfo(card); }, 450); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => d.addEventListener(ev, clear));
+    d.addEventListener('contextmenu', (e) => e.preventDefault());
+    d.addEventListener('click', () => { if (d._long) { d._long = false; return; } if (tap) tap(); else showCardInfo(card); });
   }
 
   function onHandClick(c) {
@@ -313,7 +356,7 @@
   }
 
   // ---------- النوافذ ----------
-  function closeModal() { $('modal').classList.add('hidden'); helpOpen = false; }
+  function closeModal() { $('modal').classList.add('hidden'); helpOpen = false; if (view && catalog) renderGame(); }
   $('modal').addEventListener('click', (e) => { if (e.target === $('modal') && !(view && view.winner !== null)) closeModal(); });
 
   function renderModals(me, pd) {
@@ -371,26 +414,159 @@
     $('modal').classList.add('hidden');
   }
 
-  function showHelp() {
-    helpOpen = true;
-    const box = $('modalBox'); box.textContent = '';
-    box.append(el('h3', '', '📖 كيف تُلعب بارود وسراب؟'));
-    const ul = el('ul');
-    [
-      'لكل لاعب دور سرّي: الحارس (معلن)، المعاونون، الغزاة، والمتجوّل.',
-      'الحارس والمعاونون يريدون القضاء على الغزاة والمتجوّل. الغزاة يريدون إسقاط الحارس. المتجوّل يريد أن يبقى وحده حيًّا (والحارس آخر من يسقط).',
-      'لكل لاعب شخصية بقدرة خاصة ونقاط حياة، والحارس يحصل على نقطة إضافية. عدد كروت يدك الأولى = نقاط حياتك.',
-      'في دورك: اسحب كرتين، العب ما تشاء من الكروت، ثم ارمِ الزائد بحيث لا يتجاوز عدد كروتك نقاط حياتك.',
-      'الطلقة تُلعب مرة واحدة في الدور وتحتاج أن يكون الهدف ضمن مدى سلاحك. المسافة هي أقرب طريق حول الطاولة، وتتأثر بناقة الصحراء وعين الصقر.',
-      'عندما يُطلق عليك النار: ارمِ مراوغة أو تحمّل الضرر. عند وصول حياتك إلى صفر يمكنك النجاة بماء الواحة (إلا إن بقي لاعبان فقط).',
-      'من يُسقط غازيًا يسحب 3 كروت. وإذا أسقط الحارس أحد معاونيه فهو يخسر كل كروته.',
-      'مرّر الماوس (أو اضغط مطولًا) على أي كرت لرؤية وصفه.',
-      'إذا تأخرت عن اللعب تلعب عنك بوت بعد مهلة قصيرة.',
-    ].forEach((t) => ul.append(el('li', '', t)));
-    box.append(ul);
-    const b = el('button', 'primary', 'حسنًا'); b.style.width = 'auto'; b.onclick = closeModal;
+  // ---------- الإرشاد والشرح ----------
+  const HOWTO = {
+    strike: 'اضغطها ثم اختر لاعبًا بإطار أخضر ضمن مدى سلاحك. مرة واحدة في الدور.',
+    dodge: 'لا تُلعب في دورك. عندما يُطلق عليك النار تُضاء بالأخضر، اضغطها لتتفادى.',
+    tonic: 'اضغطها في دورك لتستعيد ❤️ (إن لم تكن حياتك كاملة)، أو لتنجو عندما تصل حياتك إلى صفر.',
+    campfire: 'اضغطها: كل اللاعبين الجرحى يستعيدون ❤️ واحدة، وأنت منهم.',
+    snatch: 'اضغطها ثم اختر لاعبًا قريبًا (📏 1) لتأخذ كرتًا منه.',
+    disarm: 'اضغطها ثم اختر أي لاعب ليرمي كرتًا.',
+    supply: 'اضغطها لتسحب كرتين فورًا.',
+    windfall: 'اضغطها لتسحب 3 كروت فورًا.',
+    bazaar: 'اضغطها: تظهر كروت مكشوفة ويختار كل لاعب كرتًا واحدًا بالدور.',
+    volley: 'اضغطها: تُطلق النار على كل اللاعبين، وكلٌّ يتفادى بمراوغة أو يخسر ❤️.',
+    stampede: 'اضغطها: كل لاعب آخر يرمي طلقة وإلا خسر ❤️.',
+    faceoff: 'اضغطها ثم اختر لاعبًا: يتبادلان رمي الطلقات، ومن يعجز أولًا يخسر ❤️.',
+    ward: 'اضغطها لتوضع أمامك. تعمل تلقائيًا كلما أُطلق عليك النار.',
+    camel: 'اضغطها لتوضع أمامك. تجعل الآخرين أبعد عنك.',
+    spyglass: 'اضغطها لتوضع أمامك. تجعل الآخرين أقرب لك فتصيبهم بسهولة.',
+    shackles: 'اضغطها ثم اختر لاعبًا (غير الحارس). قد يخسر دوره.',
+    keg: 'اضغطها لتوضع أمامك. خطر! قد تنفجر عليك، وإلا ينتقل لجارك.',
+    sling: 'اضغطها لتجهّز السلاح. مداه 1 لكن طلقاتك بلا حد.', flintlock: 'اضغطها لتجهّز السلاح. مداه 2.',
+    carbine: 'اضغطها لتجهّز السلاح. مداه 3.', rifle: 'اضغطها لتجهّز السلاح. مداه 4.', longbow: 'اضغطها لتجهّز السلاح. مداه 5.',
+  };
+
+  const TOUR = [
+    { em: '🎭', t: 'كل لاعب له دور سرّي', b: ['🤠 **الحارس**: دوره معلن للجميع، ويريد البقاء حيًّا.', '🛡️ **المعاون**: سرّي، يساعد الحارس.', '🔫 **الغازي**: سرّي، هدفه إسقاط الحارس.', '🃏 **المتجوّل**: سرّي، يريد أن يبقى وحده حيًّا في النهاية.', 'لا أحد يعرف دور الآخرين، فخمّن من يقف معك ومن ضدّك!'] },
+    { em: '🃏', t: 'دورك: ثلاث خطوات فقط', b: ['١) يُسحب لك كرتان تلقائيًا.', '٢) العب ما تشاء من كروتك بالضغط على الكرت (الكروت المضاءة بالأخضر يمكن لعبها).', '٣) اضغط زر «أنهِ الدور». يجب ألا يزيد عدد كروت يدك على ❤️ حياتك، وإلا ارمِ الزائد.'] },
+    { em: '💥', t: 'الهجوم والدفاع', b: ['اضغط كرت **طلقة** ثم اضغط على لاعب بإطار أخضر.', 'من أُطلق عليه النار يرمي كرت **مراوغة** ليتفادى، أو يضغط «تحمّل» فيخسر ❤️.', 'عندما تصل حياتك إلى صفر تسقط، إلا إن رميت **ماء الواحة**.', 'من يُسقط غازيًا يسحب 3 كروت مكافأة.'] },
+    { em: '📏', t: 'المسافة والمدى', b: ['الرقم بجانب 📏 هو بُعد اللاعب عنك.', 'سلاحك الأول يصيب من هو على مسافة 1 فقط (الجار).', 'الأسلحة (🔫 🎯) تزيد المدى، وناقة الصحراء تُبعدك عن الآخرين.', 'اضغط مطولًا على أي كرت لتقرأ شرحه، وزر «📚 دليل» يعرض كل الكروت والشخصيات.'] },
+  ];
+
+  const ROLE_INTRO = {
+    warden: { icon: '🤠', goal: 'أنت الحارس. الجميع يعرف دورك. هدفك: أسقط كل الغزاة والمتجوّل.', tip: 'معاونوك سرّيون ولا تعرفهم. لا تُطلق النار على من لا تتأكد منه، فإن أسقطتَ معاونًا تخسر كل كروتك!' },
+    guard: { icon: '🛡️', goal: 'أنت المعاون. هدفك: احمِ الحارس وأسقط الغزاة والمتجوّل.', tip: 'الحارس معروف (شارة الحارس). ساعده بالكروت ولا تطلق عليه النار.' },
+    raider: { icon: '🔫', goal: 'أنت الغازي. هدفك: أسقط الحارس!', tip: 'لا تكشف دورك مبكرًا. غازيون آخرون معك لكنك لا تعرفهم.' },
+    drifter: { icon: '🃏', goal: 'أنت المتجوّل. هدفك: ابقَ آخر لاعب حيّ.', tip: 'ساعد الحارس في البداية حتى لا ينتهي سريعًا، ثم أسقط الجميع، والحارس آخرهم.' },
+  };
+
+  const bold = (s) => {
+    const sp = el('div');
+    s.split('**').forEach((part, i) => { if (i % 2) sp.append(el('b', '', part)); else sp.append(document.createTextNode(part)); });
+    return sp;
+  };
+
+  function openModal() { helpOpen = true; $('modal').classList.remove('hidden'); return (() => { const b = $('modalBox'); b.textContent = ''; return b; })(); }
+
+  function showCardInfo(card) {
+    const def = catalog.cards[card.type];
+    const box = openModal();
+    const big = cardEl(card); big.classList.add('big'); box.append(big);
+    box.append(el('h3', '', def.icon + ' ' + def.name));
+    box.append(el('p', '', def.desc));
+    box.append(bold('**كيف تلعبه؟** ' + HOWTO[card.type]));
+    const b = el('button', 'primary', 'حسنًا'); b.style.cssText = 'width:auto;margin-top:10px'; b.onclick = closeModal; box.append(b);
+  }
+
+  function showTour(done) {
+    let i = 0;
+    const draw = () => {
+      const box = openModal(); const s = TOUR[i];
+      const sl = el('div', 'slide');
+      sl.append(el('div', 'em', s.em), el('h3', '', s.t));
+      s.b.forEach((line) => { const p = bold(line); p.style.margin = '6px 0'; sl.append(p); });
+      box.append(sl);
+      const dots = el('div', 'dots'); TOUR.forEach((_, k) => dots.append(el('i', k === i ? 'on' : ''))); box.append(dots);
+      const btns = el('div', 'btns');
+      const skip = el('button', '', 'تخطّي'); skip.onclick = finish;
+      const next = el('button', 'primary', i === TOUR.length - 1 ? 'فهمت!' : 'التالي'); next.style.width = 'auto';
+      next.onclick = () => { if (i === TOUR.length - 1) finish(); else { i++; draw(); } };
+      btns.append(skip, next); box.append(btns);
+    };
+    const finish = () => { localStorage.setItem('pm-tour', '1'); if (done) { helpOpen = false; done(); } else closeModal(); };
+    draw();
+  }
+
+  function showRoleIntro() {
+    const me = view.players[view.me]; const ri = ROLE_INTRO[me.role]; const ch = catalog.chars[me.char];
+    const box = openModal();
+    const rc = el('div', 'rolecard ' + me.role);
+    rc.append(el('div', 'em', ri.icon), el('div', 'rn', 'دورك السرّي: ' + catalog.roles[me.role].name), el('p', '', ri.goal), el('p', 'sub', ri.tip));
+    rc.querySelector('.em').style.fontSize = '2.6rem';
+    box.append(rc);
+    const cb = el('div', 'chbox');
+    cb.append(el('div', '', ch.icon), el('b', '', 'شخصيتك: ' + ch.name), el('div', '', `❤️ حياتك ${me.maxHp} · قدرتك: ${ch.desc}`));
+    cb.firstChild.style.fontSize = '2.2rem';
+    box.append(cb);
+    box.append(bold('**نصيحة:** الأخضر = يمكنك اضغطه. ابدأ بقراءة الشريط الأصفر أعلى الشاشة، فهو يخبرك دائمًا بما تفعله الآن.'));
+    const b = el('button', 'primary', 'فهمت، لنبدأ!'); b.style.cssText = 'width:auto;margin-top:10px';
+    b.onclick = () => { localStorage.setItem('pm-intro', view.id || 'g'); closeModal(); };
     box.append(b);
-    $('modal').classList.remove('hidden');
+  }
+
+  function maybeIntro() {
+    if (!introPending || helpOpen || !view || view.winner !== null) return;
+    introPending = false;
+    if (!localStorage.getItem('pm-tour')) showTour(showRoleIntro); else showRoleIntro();
+  }
+
+  function showGuide(tab) {
+    const box = openModal();
+    const tabs = el('div', 'tabs');
+    [['rules', '📖 القواعد'], ['cards', '🃏 الكروت'], ['chars', '🎭 الشخصيات']].forEach(([k, label]) => {
+      const t = el('button', k === tab ? 'on' : '', label); t.onclick = () => showGuide(k); tabs.append(t);
+    });
+    box.append(tabs);
+    if (tab === 'rules') {
+      TOUR.forEach((s) => {
+        box.append(el('h3', '', s.em + ' ' + s.t));
+        s.b.forEach((line) => { const p = bold(line); p.style.margin = '4px 0'; box.append(p); });
+      });
+      box.append(el('p', 'sub', 'إذا تأخرت عن اللعب يلعب عنك بوت بعد مهلة قصيرة.'));
+    } else if (tab === 'cards') {
+      for (const [type, def] of Object.entries(catalog.cards)) {
+        const row = el('div', 'glo'); row.append(el('div', 'gi', def.icon));
+        const d = el('div'); d.append(el('b', '', def.name), el('small', '', def.desc), el('small', '', 'كيف؟ ' + HOWTO[type])); row.append(d); box.append(row);
+      }
+    } else {
+      for (const ch of Object.values(catalog.chars)) {
+        const row = el('div', 'glo'); row.append(el('div', 'gi', ch.icon));
+        const d = el('div'); d.append(el('b', '', `${ch.name} (❤️ ${ch.hp})`), el('small', '', ch.desc)); row.append(d); box.append(row);
+      }
+    }
+    const b = el('button', 'primary', 'إغلاق'); b.style.cssText = 'width:auto;margin-top:10px'; b.onclick = closeModal; box.append(b);
+  }
+
+  // شريط الإرشاد: يخبر اللاعب دائمًا بما يفعله الآن
+  function renderGuide(me, pd, myTurn) {
+    const g = $('guide'); g.textContent = ''; g.classList.remove('alert');
+    const put = (title, text, alert) => { g.append(el('div', 'gt', title)); if (text) g.append(el('div', 'gx', text)); if (alert) g.classList.add('alert'); };
+    if (view.winner !== null) return put('🏆 ' + winText(), 'اضغط «العودة إلى الغرفة» لتلعب مجددًا.');
+    if (!me.alive) return put('☠️ سقطتَ من اللعبة', 'تابع المشاهدة حتى النهاية. لا تستطيع اللعب الآن.');
+    if (pd) {
+      if (pd.actor !== view.me) return put('⏳ بانتظار ' + PNAME(pd.actor), 'ليس عليك فعل شيء الآن.');
+      const src = pd.src !== null ? PNAME(pd.src) : '';
+      const hasCard = view.hand.some(canRespond);
+      if (pd.type === 'respond' && pd.kind === 'stampede') return put('🐂 غارة! (' + src + ')', hasCard ? 'اضغط كرت «طلقة» المُضاء بالأخضر لترد، أو اضغط «تحمّل» لتخسر ❤️.' : 'ليس لديك طلقة. اضغط «تحمّل» وستخسر ❤️.', true);
+      if (pd.type === 'respond') return put('⚠️ أُطلق عليك النار من ' + src + '!', hasCard ? 'اضغط كرت «مراوغة» المُضاء بالأخضر لتتفادى، أو اضغط «تحمّل» لتخسر ❤️.' : 'ليس لديك مراوغة. اضغط «تحمّل» وستخسر ❤️.', true);
+      if (pd.type === 'faceoff') return put('⚔️ تحدٍّ مع ' + PNAME(pd.other), hasCard ? 'اضغط كرت «طلقة» أخضر لترد، ومن يعجز يخسر ❤️. أو اضغط «استسلم».' : 'ليس لديك طلقة، اضغط «استسلم» وستخسر ❤️.', true);
+      if (pd.type === 'dying') return put('🚨 حياتك صفر!', hasCard ? 'اضغط «ماء الواحة» الأخضر لتنجو، وإلا تسقط.' : 'ليس لديك ماء الواحة. اضغط «استسلم».', true);
+      if (pd.type === 'bazaar') return put('🏺 اختر كرتًا من السوق', 'اضغط على الكرت الذي تريده.');
+      return put('🃏 اتخذ قرارك', 'اختر من النافذة الظاهرة.');
+    }
+    if (view.turn !== view.me) return put('⏳ دور ' + PNAME(view.turn), 'انتظر دورك. إن أُطلق عليك النار ستظهر لك الخيارات هنا.');
+    if (mode === 'discard') return put('🗑️ اختر كرتًا لرميه', 'اضغط على الكرت الذي تريد التخلص منه.');
+    if (mode === 'heal') return put('🩺 اختر كرتين للعلاج', `اخترتَ ${healPick.length} من 2.`);
+    if (sel) return put('🎯 اختر هدف «' + catalog.cards[sel.type].name + '»', 'اضغط على لاعب بإطار أخضر. الرقم بجانب 📏 هو بُعده عنك.');
+    const over = view.hand.length - me.hp;
+    g.append(el('div', 'gt', '✅ دورك!'));
+    g.append(el('div', 'gx', over > 0
+      ? `كروتك (${view.hand.length}) أكثر من حياتك (${me.hp}). ارمِ ${over} كرت عبر «🗑️ رمي كرت»، ثم اضغط «أنهِ الدور».`
+      : 'اضغط كرتًا أخضر من يدك لتلعبه، وعندما تنتهي اضغط «أنهِ الدور». (ضغطة مطوّلة على الكرت تشرحه)'));
+    const st = el('div', 'steps');
+    st.append(el('span', '', '١ سُحب لك كرتان ✔'), el('span', 'on', '٢ العب كروتك'), el('span', '', '٣ أنهِ الدور'));
+    g.append(st);
   }
 
   connect();
