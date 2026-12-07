@@ -97,6 +97,8 @@ class Game {
     this.version = 0;
     this.turnNo = 0;
     this.id = Math.random().toString(36).slice(2, 10);
+    this.evN = 0;
+    this.lastEvent = null;
 
     // الأوراق
     const list = [];
@@ -375,6 +377,9 @@ class Game {
     if (!p || !p.alive) return fail('أنت خارج اللعبة');
     if (!a || typeof a !== 'object') return fail('أمر غير صالح');
     let res;
+    // نلتقط الكرت قبل أن يغادر اليد ليظهر لباقي اللاعبين ما الذي حصل
+    const picked = (a.type === 'play' || a.type === 'card') ? p.hand.find((c) => c.id === a.cardId) : null;
+    const wasPending = !!this.pending;
     if (this.pending) {
       if (this.pending.actor !== seat) return fail('ليس دورك للرد');
       res = this.actPending(p, a);
@@ -382,8 +387,19 @@ class Game {
       if (this.turn !== seat) return fail('ليس دورك');
       res = this.actPlay(p, a);
     }
-    if (res.ok) { this.afterAction(); this.version++; }
+    if (res.ok) {
+      if (picked) this.setEvent(seat, picked, Number.isInteger(a.target) ? a.target : null, wasPending ? 'respond' : 'play');
+      else if (wasPending && a.type === 'take') this.setEvent(seat, null, null, 'take');
+      this.afterAction(); this.version++;
+    }
     return res;
+  }
+
+  setEvent(by, card, target, kind) {
+    this.lastEvent = {
+      n: ++this.evN, by, kind, target,
+      card: card ? { type: card.type, suit: card.suit, rank: card.rank } : null,
+    };
   }
 
   afterAction() {
@@ -689,6 +705,7 @@ class Game {
     }
     return {
       id: this.id,
+      last: this.lastEvent,
       me: seat,
       turn: this.turn,
       winner: this.winner,

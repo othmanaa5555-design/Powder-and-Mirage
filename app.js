@@ -12,6 +12,7 @@
   let helpOpen = false;
   let introPending = false;
   let previewId = null;
+  let seenEv = null, flash = null, bannerT = null;
   const token = () => localStorage.getItem('pm-token');
 
   // ---------- الاتصال ----------
@@ -135,6 +136,7 @@
     if (!view || !catalog) return;
     const me = view.players[view.me];
     const pd = view.pending;
+    trackEvent();
     const myTurn = view.turn === view.me && !pd && view.winner === null && me.alive;
     if (!myTurn) { sel = null; mode = null; healPick = []; }
     if (!myTurn || mode || !view.hand.some((c) => c.id === previewId)) previewId = null;
@@ -150,6 +152,7 @@
     else { dp.append(el('div', 'cardback', '')); dp.lastChild.style.opacity = .3; dp.append(el('small', '', 'المرمي')); }
 
     renderSeats(me, pd);
+    renderLastMove();
     renderPrompt(me, pd, myTurn);
     renderMeBox(me);
     renderLog();
@@ -176,6 +179,10 @@
       if (pd && pd.actor === p.seat) s.classList.add('actor');
       if (!p.alive) s.classList.add('dead');
       if (p.seat === view.me) s.classList.add('me');
+      if (flash && Date.now() < flash.until) {
+        if (p.seat === flash.by) s.classList.add('flash-by');
+        if (p.seat === flash.target) s.classList.add('flash-target');
+      }
       if (targetable(p.seat)) { s.classList.add('targetable'); s.onclick = () => chooseTarget(p); }
       s.style.left = x + '%'; s.style.top = y + '%';
       s.append(el('div', 'av', ch.icon));
@@ -299,6 +306,63 @@
       h.append(d);
     }
     $('handHint').classList.toggle('hidden', !(h.scrollWidth > h.clientWidth + 4));
+  }
+
+  // ---------- إعلان حركات اللاعبين الآخرين ----------
+  function evText(ev) {
+    const by = PNAME(ev.by), t = ev.target !== null && view.players[ev.target] ? PNAME(ev.target) : '';
+    if (ev.kind === 'take') return `${by} تلقّى الضرر`;
+    const name = catalog.cards[ev.card.type].name;
+    if (ev.kind === 'respond') {
+      if (ev.card.type === 'tonic') return `${by} شرب ماء الواحة لينجو`;
+      return ev.card.type === 'dodge' ? `${by} تفادى بمراوغة` : `${by} ردّ بـ ${name}`;
+    }
+    switch (ev.card.type) {
+      case 'strike': return `${by} أطلق النار على ${t}`;
+      case 'volley': return `${by} أطلق عاصفة سهام على الجميع`;
+      case 'stampede': return `${by} أطلق غارة: الكل يرمي طلقة`;
+      case 'faceoff': return `${by} تحدّى ${t}`;
+      case 'snatch': return `${by} سلب كرتًا من ${t}`;
+      case 'disarm': return `${by} أجبر ${t} على رمي كرت`;
+      case 'shackles': return `${by} قيّد ${t}`;
+      case 'tonic': return `${by} شرب ماء الواحة (+❤️)`;
+      case 'campfire': return `${by} أشعل ليلة الواحة (+❤️ للجميع)`;
+      case 'supply': return `${by} سحب كرتين`;
+      case 'windfall': return `${by} سحب 3 كروت`;
+      case 'bazaar': return `${by} فتح سوق الواحة`;
+      default: return `${by} لعب ${name}`;
+    }
+  }
+
+  function trackEvent() {
+    const ev = view.last;
+    if (!ev || ev.n === seenEv) return;
+    const first = seenEv === null;
+    seenEv = ev.n;
+    if (first) return;
+    flash = { by: ev.by, target: ev.target, until: Date.now() + 2500 };
+    setTimeout(() => { if (flash && Date.now() >= flash.until) { flash = null; if (view) renderGame(); } }, 2600);
+    if (ev.by === view.me && ev.kind !== 'respond') return;   // حركتك أنت لا تحتاج إعلانًا
+    showBanner(ev);
+  }
+
+  function showBanner(ev) {
+    const b = $('playBanner'); b.textContent = '';
+    b.classList.remove('hidden', 'toyou');
+    if (ev.target === view.me && ev.kind === 'play') b.classList.add('toyou');
+    if (ev.card) { const c = cardEl(ev.card, { mini: true }); b.append(c); }
+    const t = el('div', 'pb-t');
+    t.append(el('div', 'pb-l', (ev.target === view.me && ev.kind === 'play') ? '⚠️ موجّه إليك!' : 'حركة جديدة'), el('div', 'pb-x', evText(ev)));
+    if (ev.card) t.append(el('div', 'pb-h', SHORT[ev.card.type] || catalog.cards[ev.card.type].desc));
+    b.append(t);
+    clearTimeout(bannerT);
+    bannerT = setTimeout(() => b.classList.add('hidden'), 4200);
+  }
+
+  function renderLastMove() {
+    const l = $('lastMove'); l.textContent = '';
+    const ev = view.last; if (!ev) return;
+    l.append(el('span', '', 'آخر حركة: '), el('b', '', (ev.card ? catalog.cards[ev.card.type].icon + ' ' : '') + evText(ev)));
   }
 
   function renderPreview(me, myTurn) {
