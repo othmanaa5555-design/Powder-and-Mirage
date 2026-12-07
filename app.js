@@ -13,7 +13,7 @@
   let introPending = false;
   let previewId = null;
   let seenEv = null, flash = null, bannerT = null;
-  const APP_VERSION = '1.8.1';
+  const APP_VERSION = '1.9.1';
   let serverVer = null, serverBuild = null;
   const token = () => localStorage.getItem('pm-token');
 
@@ -173,6 +173,7 @@
     if (!view || !catalog) return;
     if (view.phase === 'pick') { renderPick(); return; }
     $('pick').classList.add('hidden');
+    sfxState();
     const me = view.players[view.me];
     const pd = view.pending;
     trackEvent();
@@ -443,6 +444,7 @@
     const first = seenEv === null;
     seenEv = ev.n;
     if (first) return;
+    sfxEvent(ev);
     flash = { by: ev.by, target: ev.target, until: Date.now() + 2500 };
     setTimeout(() => { if (flash && Date.now() >= flash.until) { flash = null; if (view) renderGame(); } }, 2600);
     if (ev.by === view.me && ev.kind !== 'respond') return;   // حركتك أنت لا تحتاج إعلانًا
@@ -662,6 +664,7 @@
   ];
 
   const CHANGELOG = [
+    'مؤثرات صوتية (دورك، طلقة، مراوغة، إصابة، سقوط لاعب، فوز/خسارة) مع زر 🔊 للكتم.',
     'يمكن للمضيف نقل الإدارة إلى لاعب آخر من الغرفة (👑 نقل الإدارة).',
     'محادثة صوتية داخل الغرفة (زر 🎙️)، ويستطيع المضيف كتم أي لاعب.',
     'اضغط على أي لاعب (أو ⓘ) لترى ميزة شخصيته، وتظهر الميزات في شاشة النهاية.',
@@ -813,6 +816,74 @@
 
   connect();
 
+  // ---------- المؤثرات الصوتية (مولّدة بالكود، بلا ملفات) ----------
+  const sfx = { ctx: null, master: null, on: localStorage.getItem('pm-sfx') !== '0', hp: null, alive: null, gid: null, key: undefined, ended: null };
+  function sfxInit() {
+    if (!sfx.ctx) { try { sfx.ctx = new (window.AudioContext || window.webkitAudioContext)(); sfx.master = sfx.ctx.createGain(); sfx.master.gain.value = 0.7; sfx.master.connect(sfx.ctx.destination); } catch { return false; } }
+    if (sfx.ctx.state === 'suspended') sfx.ctx.resume();
+    return true;
+  }
+  ['pointerdown', 'keydown', 'touchstart'].forEach((e) => document.addEventListener(e, sfxInit, { passive: true }));
+  function tone(f, d, o = {}) {
+    const { type = 'sine', v = .3, to = null, at = 0, a = .005 } = o, t = sfx.ctx.currentTime + at;
+    const osc = sfx.ctx.createOscillator(), g = sfx.ctx.createGain();
+    osc.type = type; osc.frequency.setValueAtTime(f, t); if (to) osc.frequency.exponentialRampToValueAtTime(to, t + d);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + a); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    osc.connect(g); g.connect(sfx.master); osc.start(t); osc.stop(t + d + .02);
+  }
+  function noise(d, o = {}) {
+    const { ft = 'bandpass', f = 1000, to = null, q = 1, v = .4, at = 0 } = o, c = sfx.ctx, t = c.currentTime + at, n = Math.floor(c.sampleRate * d);
+    const b = c.createBuffer(1, n, c.sampleRate), x = b.getChannelData(0); for (let i = 0; i < n; i++) x[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const s = c.createBufferSource(); s.buffer = b;
+    const fl = c.createBiquadFilter(); fl.type = ft; fl.Q.value = q; fl.frequency.setValueAtTime(f, t); if (to) fl.frequency.exponentialRampToValueAtTime(to, t + d);
+    const g = c.createGain(); g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    s.connect(fl); fl.connect(g); g.connect(sfx.master); s.start(t);
+  }
+  const SFX = {
+    shot: () => { noise(.18, { ft: 'highpass', f: 1800, v: .5 }); noise(.25, { ft: 'lowpass', f: 400, v: .6 }); tone(140, .2, { type: 'triangle', to: 50, v: .4 }); },
+    dodge: () => { tone(2600, .35, { to: 500, v: .18 }); noise(.3, { ft: 'highpass', f: 3000, to: 800, v: .25 }); },
+    hit: (at = 0) => { noise(.2, { ft: 'lowpass', f: 600, v: .7, at }); tone(120, .25, { to: 40, v: .6, at }); },
+    fall: (at = 0) => { tone(400, .6, { type: 'sawtooth', to: 80, v: .18, at }); },
+    turn: () => { tone(880, .25, { v: .25 }); tone(1320, .4, { v: .25, at: .12 }); },
+    win: () => { [523, 659, 784, 1047].forEach((x, i) => { tone(x, .6, { v: .2, at: i * .12 }); tone(x * 2, .4, { v: .06, at: i * .12 }); }); },
+    lose: () => { [392, 330, 262].forEach((x, i) => tone(x, .5, { type: 'triangle', v: .25, at: i * .2 })); },
+  };
+  function play(name, ...a) { if (!sfx.on || !sfxInit()) return; try { SFX[name](...a); } catch { /* تجاهل */ } }
+  function sfxEvent(ev) {
+    if (!ev.card) return;
+    if (ev.card.type === 'strike') play('shot');
+    else if (ev.card.type === 'dodge') play('dodge');
+  }
+  function sfxState() {
+    const gid = view.id || 'g';
+    if (sfx.gid !== gid) { sfx.gid = gid; sfx.hp = null; sfx.alive = null; sfx.key = undefined; sfx.ended = null; }
+    // إصابة: نقص حياة أي لاعب
+    const hp = view.players.map((p) => p.hp);
+    if (sfx.hp && hp.some((h, i) => h < sfx.hp[i])) play('hit', .12);
+    sfx.hp = hp;
+    // سقوط لاعب
+    const al = view.players.map((p) => p.alive);
+    if (sfx.alive && al.some((a, i) => !a && sfx.alive[i])) play('fall', .3);
+    sfx.alive = al;
+    // دورك
+    const me = view.players[view.me], pd = view.pending;
+    const mine = me.alive && view.winner === null && ((view.turn === view.me && !pd) || (pd && pd.actor === view.me));
+    const key = mine ? (pd ? pd.type + ':' + (pd.src ?? '') : 't' + view.turn) : null;
+    if (sfx.key !== undefined && key && key !== sfx.key) play('turn');
+    sfx.key = key;
+    // النتيجة
+    if (view.winner !== null && sfx.ended !== gid) {
+      sfx.ended = gid;
+      const r = me.role, w = view.winner;
+      const won = (w === 'warden' && (r === 'warden' || r === 'guard')) || (w === 'raiders' && r === 'raider') || (w === 'drifter' && r === 'drifter');
+      setTimeout(() => play(won ? 'win' : 'lose'), 500);
+    }
+  }
+  const sfxBtn = $('sfxBtn');
+  const sfxShow = () => { sfxBtn.textContent = sfx.on ? '🔊' : '🔇'; sfxBtn.title = sfx.on ? 'كتم المؤثرات' : 'تشغيل المؤثرات'; };
+  sfxBtn.onclick = () => { sfx.on = !sfx.on; localStorage.setItem('pm-sfx', sfx.on ? '1' : '0'); sfxShow(); if (sfx.on) play('turn'); };
+  sfxShow();
+
   // ---------- المحادثة الصوتية (WebRTC شبكة كاملة بين اللاعبين) ----------
   const voice = window.__voice = { on: false, stream: null, state: null, pcs: {}, ice: null, wantJoin: false };
   const iceCfg = () => ({ iceServers: voice.ice || [{ urls: 'stun:stun.l.google.com:19302' }] });
@@ -905,7 +976,7 @@
   function renderVoice() {
     const inRoom = !!(lobbyInfo || view);
     const fab = $('voiceFab'), panel = $('voicePanel');
-    fab.classList.toggle('hidden', !inRoom);
+    fab.classList.toggle('hidden', !inRoom); sfxBtn.classList.toggle('hidden', !inRoom);
     document.body.classList.toggle('in-lobby', !view);
     if (!inRoom) { panel.classList.add('hidden'); return; }
     const st = voice.state, n = st ? st.peers.length : 0;

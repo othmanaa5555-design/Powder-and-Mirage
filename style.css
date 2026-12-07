@@ -338,3 +338,6 @@ button.ghost:hover:not(:disabled){background:#ffffff14}
 .pinfo{text-align:center}.pinfo .pi-i{font-size:3.2rem}
 .rolelist small.sub{display:block;opacity:.75}
 body.in-lobby #voiceFab{top:10px;bottom:auto}body.in-lobby #voicePanel{top:58px;bottom:auto}
+
+#sfxBtn{position:fixed;left:10px;bottom:calc(50% - 82px);z-index:45;width:44px;height:44px;border-radius:50%;border:2px solid var(--sand2);background:#2a1d12ee;color:#fff;font-size:1.1rem;padding:0;box-shadow:0 4px 14px #0008}
+body.in-lobby #sfxBtn{top:10px;left:calc(10px + 92px);bottom:auto}
