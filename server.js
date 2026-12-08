@@ -9,7 +9,7 @@ const { botStep } = require('./bot');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
-const PICK_MS = +process.env.PICK_MS || 40000;      // مهلة اختيار الشخصية
+const REVEAL_MS = +process.env.REVEAL_MS || 9000;    // مدة عرض الشخصيات بعد اكتمال الاختيار
 const TURN_MS = +process.env.TURN_MS || 45000;      // مهلة اللاعب البشري
 const AWAY_MS = +process.env.AWAY_MS || 6000;       // مهلة اللاعب المنقطع
 // سرعة لعب البوتات (مللي ثانية: أدنى، أعلى). يمكن للمضيف تغييرها من الغرفة.
@@ -75,31 +75,32 @@ function broadcast(room) {
     return;
   }
   room.members.forEach((m, seat) => {
-    send(m.ws, { t: 'game', view: { ...room.game.view(seat), conn: room.members.map((x) => x.bot || !!x.ws) }, code: room.code, host: m.token === room.host, speed: room.speed });
+    send(m.ws, { t: 'game', view: { ...room.game.view(seat), conn: room.members.map((x) => x.bot || !!x.ws) }, code: room.code, host: m.token === room.host, speed: room.speed, reveal: room.game.phase === 'reveal' && room.revealUntil ? Math.max(0, room.revealUntil - Date.now()) : null });
   });
 }
 
-// مرحلة اختيار الشخصية: البوتات والمنقطعون يختارون سريعًا، والبشر بعد مهلة
+// اختيار الشخصية بلا مهلة: البوتات والمنقطعون يختارون سريعًا، والبشر يأخذون وقتهم (وللمضيف زر بدء)
 function schedulePick(room) {
   clearTimeout(room.timer);
   const g = room.game;
-  const autoPick = (everyone) => {
-    room.members.forEach((m, seat) => {
-      const p = g.players[seat];
-      if (g.phase === 'pick' && !p.char && (everyone || m.bot || !m.ws)) botStep(g, seat);
-    });
+  if (g.phase === 'reveal') {
+    // بعد اكتمال الاختيار: فترة لمعرفة مزايا الجميع ثم تبدأ اللعبة
+    if (!room.revealUntil) room.revealUntil = Date.now() + (BOT_FIXED !== null ? BOT_FIXED : REVEAL_MS);
+    room.timer = setTimeout(() => { room.revealUntil = null; g.finishPick(); tick(room); }, Math.max(0, room.revealUntil - Date.now()));
+    return;
+  }
+  room.revealUntil = null;
+  room.timer = setTimeout(() => {
+    room.members.forEach((m, seat) => { if (g.phase === 'pick' && !g.players[seat].char && (m.bot || !m.ws)) botStep(g, seat); });
     tick(room);
-  };
-  room.timer = setTimeout(() => autoPick(false), BOT_FIXED !== null ? BOT_FIXED : 1800 + Math.random() * 1500);
-  if (!room.pickForce) room.pickForce = setTimeout(() => { room.pickForce = null; autoPick(true); }, BOT_FIXED !== null ? BOT_FIXED + 300 : PICK_MS);
+  }, BOT_FIXED !== null ? BOT_FIXED : 1800 + Math.random() * 1500);
 }
 
 function schedule(room) {
   clearTimeout(room.timer);
   const g = room.game;
   if (!g) return;
-  if (g.phase === 'pick') return schedulePick(room);
-  if (room.pickForce) { clearTimeout(room.pickForce); room.pickForce = null; }
+  if (g.phase === 'pick' || g.phase === 'reveal') return schedulePick(room);
   if (g.winner !== null) return;
   const seat = g.actor();
   const m = room.members[seat];
@@ -124,7 +125,7 @@ function lazyTurn(g, seat) {
   else g.act(seat, { type: 'endTurn' });
 }
 
-function tick(room) { broadcast(room); schedule(room); }
+function tick(room) { schedule(room); broadcast(room); }
 
 function destroyIfEmpty(room) {
   if (room.members.some((m) => m.ws)) return;
@@ -252,6 +253,13 @@ function handle(ws, msg) {
       const seat = room.members.indexOf(c.member);
       const r = room.game.act(seat, msg.a);
       if (!r.ok) return send(ws, { t: 'err', msg: r.err });
+      return tick(room);
+    }
+    case 'startNow': { // المضيف: يتجاوز الانتظار (يُختار تلقائيًا لمن لم يختر، أو يتخطى فترة العرض)
+      if (!c || !c.room.game || c.room.host !== c.member.token) return;
+      const room = c.room, g = room.game;
+      if (g.phase === 'pick') room.members.forEach((m, seat) => { if (!g.players[seat].char) botStep(g, seat); });
+      else if (g.phase === 'reveal') { room.revealUntil = null; g.finishPick(); }
       return tick(room);
     }
     case 'again': { // العودة إلى اللوبي بعد انتهاء اللعبة (المضيف، أو أي لاعب إذا غاب المضيف)

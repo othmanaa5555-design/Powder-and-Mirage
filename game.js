@@ -4,7 +4,7 @@
  * الخادم هو المرجع الوحيد للحالة. العملاء يستلمون نسخة مفلترة (view).
  */
 
-const VERSION = '1.9.1';
+const VERSION = '1.10.2';
 const BUILD = '2026-12-07';
 
 const SUITS = ['♠', '♥', '♦', '♣'];
@@ -131,11 +131,12 @@ class Game {
     if (p.char) return fail('اخترتَ شخصيتك بالفعل');
     if (!p.options.includes(a.char)) return fail('شخصية غير متاحة لك');
     p.char = a.char;
-    if (this.players.every((q) => q.char)) this.finishPick();
+    if (this.players.every((q) => q.char)) this.phase = 'reveal'; // يبقى الجميع يرون الشخصيات قبل البدء
     return ok();
   }
 
   finishPick() {
+    if (this.phase === 'play') return;
     this.phase = 'play';
     for (const p of this.players) {
       p.hp = CHARACTERS[p.char].hp + (p.role === 'warden' ? 1 : 0);
@@ -151,7 +152,7 @@ class Game {
   say(msg) { this.logs.push(msg); if (this.logs.length > 200) this.logs.shift(); }
   aliveList() { return this.players.filter((p) => p.alive); }
   actor() {
-    if (this.winner !== null || this.phase === 'pick') return null;
+    if (this.winner !== null || this.phase === 'pick' || this.phase === 'reveal') return null;
     return this.pending ? this.pending.actor : this.turn;
   }
   takeDeck() {
@@ -395,6 +396,7 @@ class Game {
     const p = this.players[seat];
     if (!p || !p.alive) return fail('أنت خارج اللعبة');
     if (!a || typeof a !== 'object') return fail('أمر غير صالح');
+    if (this.phase === 'reveal') return fail('تبدأ اللعبة بعد قليل');
     if (this.phase === 'pick') { const r = this.actPick(p, a); if (r.ok) this.version++; return r; }
     let res;
     // نلتقط الكرت قبل أن يغادر اليد ليظهر لباقي اللاعبين ما الذي حصل
@@ -743,8 +745,8 @@ class Game {
       discardTop: this.discard.length ? this.discard[this.discard.length - 1] : null,
       players: this.players.map((p) => ({
         seat: p.seat, name: p.name, bot: p.bot, picked: !!p.char,
-        char: (this.phase === 'play' || p.seat === seat) ? p.char : null,
-        role: this.phase === 'pick' ? null : ((p.seat === seat || p.role === 'warden' || !p.alive || over) ? p.role : null),
+        char: p.char,
+        role: this.phase !== 'play' ? null : ((p.seat === seat || p.role === 'warden' || !p.alive || over) ? p.role : null),
         hp: Math.max(p.hp, 0), maxHp: p.maxHp, handCount: p.hand.length, table: p.table, alive: p.alive,
         dist: (me && me.alive && p.alive && p !== me) ? this.dist(me, p) : null,
       })),

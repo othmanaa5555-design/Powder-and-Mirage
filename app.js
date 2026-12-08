@@ -13,7 +13,7 @@
   let introPending = false;
   let previewId = null;
   let seenEv = null, flash = null, bannerT = null;
-  const APP_VERSION = '1.9.1';
+  const APP_VERSION = '1.10.2';
   let serverVer = null, serverBuild = null;
   const token = () => localStorage.getItem('pm-token');
 
@@ -38,7 +38,7 @@
       case 'rtc': onRtc(m); break;
       case 'err': toast(m.msg); if (/ارمِ \d/.test(m.msg)) setMode('discard'); break;
       case 'lobby': lobbyInfo = m.room; you = m.you; view = null; renderLobby(); show('lobby'); closeModal(); renderVoice(); break;
-      case 'game': you = m.host ? 'host' : 'guest'; view = m.view; $('speedGame').classList.toggle('hidden', !m.host); if (m.speed) $('speedGame').value = m.speed; if (view.ver) { serverVer = view.ver; serverBuild = view.build; renderVersion(); } if (view.winner === null && view.phase !== 'pick' && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); renderVoice(); break;
+      case 'game': you = m.host ? 'host' : 'guest'; view = m.view; view.reveal = m.reveal; $('speedGame').classList.toggle('hidden', !m.host); if (m.speed) $('speedGame').value = m.speed; if (view.ver) { serverVer = view.ver; serverBuild = view.build; renderVersion(); } if (view.winner === null && view.phase === 'play' && localStorage.getItem('pm-intro') !== (view.id || 'g')) introPending = true; renderGame(); show('game'); renderVoice(); break;
       default: break;
     }
   }
@@ -171,8 +171,8 @@
   // ---------- عرض اللعبة ----------
   function renderGame() {
     if (!view || !catalog) return;
-    if (view.phase === 'pick') { renderPick(); return; }
-    $('pick').classList.add('hidden');
+    if (view.phase === 'pick' || view.phase === 'reveal') { renderPick(); return; }
+    $('pick').classList.add('hidden'); document.body.classList.remove('in-pick');
     sfxState();
     const me = view.players[view.me];
     const pd = view.pending;
@@ -230,27 +230,86 @@
     box.append(row);
   }
 
+  let revTimer = null;
+  const hearts = (n) => el('span', 'pk-hearts', '♥'.repeat(n));
   function renderPick() {
     const box = $('pick'); box.classList.remove('hidden'); box.textContent = '';
-    if (!localStorage.getItem('pm-tour') && !helpOpen) { showTour(() => {}); }
+    clearInterval(revTimer);
+    document.body.classList.add('in-pick');
+    const reveal = view.phase === 'reveal';
+    if (!reveal && !localStorage.getItem('pm-tour') && !helpOpen) { showTour(() => {}); }
     const me = view.players[view.me];
-    box.append(el('h2', '', '🎭 اختر شخصيتك'), el('p', 'sub', 'اختر واحدة من الشخصيتين. منصبك السرّي يظهر بعد أن يختار الجميع.'));
-    if (view.options && !me.picked) {
-      const row = el('div', 'pickrow');
-      view.options.forEach((id) => {
-        const ch = catalog.chars[id]; const c = el('div', 'pickcard');
-        c.append(el('div', 'pk-i', ch.icon), el('b', '', ch.name), el('div', 'pk-h', '❤️ ' + ch.hp), el('small', '', ch.desc));
+    const total = view.players.length, done = view.players.filter((p) => p.picked).length;
+    const wrap = el('div', 'pk-wrap'); box.append(wrap);
+
+    // الرأس: المرحلة + العنوان + التقدّم
+    const head = el('div', 'pk-head');
+    head.append(el('span', 'pk-step', reveal ? 'المرحلة ٢ من ٢ · التعارف' : 'المرحلة ١ من ٢ · اختيار الشخصية'));
+    head.append(el('h2', '', reveal ? 'تعرّف على الشخصيات' : (me.picked ? 'تم اختيارك ✔' : 'اختر شخصيتك')));
+    const sub = el('p', 'pk-sub', reveal ? 'ادرس مزايا الجميع قبل أن تبدأ اللعبة.' : (me.picked ? 'بانتظار بقية اللاعبين…' : 'خذ وقتك. منصبك السرّي يظهر بعد بدء اللعبة.'));
+    head.append(sub);
+    const prog = el('div', 'pk-prog'); const bar = el('i'); bar.style.width = (reveal ? 100 : (done / total) * 100) + '%'; prog.append(bar); head.append(prog);
+    const nPl = (n) => (n === 1 ? 'لاعب واحد' : n === 2 ? 'لاعبان' : `${n} لاعبين`);
+    const wPl = (n) => (n === 1 ? 'لاعب واحد' : n === 2 ? 'لاعبين' : `${n} لاعبين`);
+    const cnt = el('div', 'pk-count', reveal ? '' : `${done ? 'اختار ' + nPl(done) : 'لم يختر أحد بعد'}، بانتظار ${wPl(total - done)}`);
+    head.append(cnt);
+    if (reveal && view.reveal !== null && view.reveal !== undefined) {
+      const end = Date.now() + view.reveal, ms = Math.max(view.reveal, 1);
+      bar.style.transition = 'none'; bar.style.width = '100%'; bar.offsetWidth; // eslint-disable-line no-unused-expressions
+      bar.style.transition = `width ${ms}ms linear`; bar.style.width = '0%';
+      const upd = () => { cnt.textContent = `تبدأ اللعبة بعد ${Math.max(0, Math.ceil((end - Date.now()) / 1000))} ثانية`; };
+      upd(); revTimer = setInterval(upd, 250);
+    }
+    wrap.append(head);
+
+    // الخياران
+    if (!reveal && view.options && !me.picked) {
+      const row = el('div', 'pk-opts');
+      view.options.forEach((id, k) => {
+        const ch = catalog.chars[id]; const c = el('div', 'pk-opt');
+        c.append(el('span', 'pk-ribbon', k ? 'الخيار الثاني' : 'الخيار الأول'));
+        c.append(el('div', 'pk-av big', ch.icon), el('h3', '', ch.name));
+        const hp = el('div', 'pk-hp'); hp.append(hearts(ch.hp), el('small', '', `${ch.hp} حياة`)); c.append(hp);
+        const ab = el('div', 'pk-ab'); ab.append(el('small', '', 'القدرة'), el('p', '', ch.desc)); c.append(ab);
         const b = el('button', 'primary', 'اختيار هذه الشخصية'); b.onclick = () => act({ type: 'chooseChar', char: id });
         c.append(b); row.append(c);
       });
-      box.append(row);
-    } else {
-      const ch = catalog.chars[me.char];
-      box.append(el('p', 'sub', `اخترت: ${ch ? ch.icon + ' ' + ch.name : ''} — بانتظار الباقين…`));
+      wrap.append(row);
     }
-    const w = el('div', 'pickwait');
-    view.players.forEach((p) => w.append(el('span', p.picked ? 'ok' : '', (p.picked ? '✅ ' : '⏳ ') + p.name)));
-    box.append(w);
+
+    // اللاعبون: من اختار ماذا
+    wrap.append(el('h4', 'pk-h4', reveal ? 'اللاعبون وشخصياتهم' : 'اللاعبون'));
+    const grid = el('div', 'pk-grid');
+    view.players.forEach((p) => {
+      const card = el('div', 'pk-card' + (p.picked ? ' ok' : ' wait') + (p.seat === view.me ? ' me' : ''));
+      const nm = el('div', 'pk-nm', (p.bot ? '🤖 ' : '') + p.name); if (p.seat === view.me) nm.append(el('span', 'pk-you', 'أنت'));
+      if (p.picked && p.char) {
+        const ch = catalog.chars[p.char];
+        const info = el('div', 'pk-info'); info.append(nm, el('b', 'pk-cn', ch.name));
+        const hp = el('div', 'pk-hp'); hp.append(hearts(ch.hp)); info.append(hp, el('p', 'pk-d', ch.desc));
+        card.append(el('div', 'pk-av', ch.icon), info);
+      } else {
+        const info = el('div', 'pk-info'); info.append(nm, el('span', 'pk-wait', 'يختار الآن'), el('span', 'dots', '•••'));
+        card.append(el('div', 'pk-av ghost', '؟'), info);
+      }
+      grid.append(card);
+    });
+    wrap.append(grid);
+
+    // شريط المضيف
+    if (you === 'host') {
+      const waiting = view.players.filter((p) => !p.picked);
+      if (reveal || waiting.length) {
+        const bar2 = el('div', 'pk-host');
+        bar2.append(el('small', '', 'أنت المضيف'));
+        const b = el('button', 'primary', reveal ? '▶ ابدأ اللعب الآن' : '▶ بدء اللعب الآن');
+        b.onclick = () => {
+          if (!reveal && !confirm(`لم يختر بعد: ${waiting.map((p) => p.name).join('، ')}.\nسيُختار لهم شخصية تلقائيًا وتبدأ اللعبة. هل تريد المتابعة؟`)) return;
+          send({ t: 'startNow' });
+        };
+        bar2.append(b); box.append(bar2);
+      }
+    }
   }
 
   // ميزة شخصية أي لاعب
@@ -664,6 +723,8 @@
   ];
 
   const CHANGELOG = [
+    'تصميم احترافي لشاشة اختيار الشخصية والتعارف: خطوات، شريط تقدّم، بطاقات كبيرة للخيارين، وبطاقات للاعبين.',
+    'اختيار الشخصية بلا مهلة، ويرى الجميع من اختار وما ميزة شخصيته، ثم تبقى الشخصيات ظاهرة لحظات قبل البدء. وللمضيف زر «بدء اللعب» يختار تلقائيًا لمن تأخر (بتأكيد).',
     'مؤثرات صوتية (دورك، طلقة، مراوغة، إصابة، سقوط لاعب، فوز/خسارة) مع زر 🔊 للكتم.',
     'يمكن للمضيف نقل الإدارة إلى لاعب آخر من الغرفة (👑 نقل الإدارة).',
     'محادثة صوتية داخل الغرفة (زر 🎙️)، ويستطيع المضيف كتم أي لاعب.',
