@@ -4,7 +4,7 @@
  * الخادم هو المرجع الوحيد للحالة. العملاء يستلمون نسخة مفلترة (view).
  */
 
-const VERSION = '1.10.2';
+const VERSION = '1.14.0';
 const BUILD = '2026-12-07';
 
 const SUITS = ['♠', '♥', '♦', '♣'];
@@ -102,6 +102,8 @@ class Game {
     this.id = Math.random().toString(36).slice(2, 10);
     this.evN = 0;
     this.lastEvent = null;
+    this.abN = 0; this.abLog = []; // أحداث قدرات (غسّان، حمدان، عقاب)
+    this.chN = 0; this.checkLog = []; // سجل سحوبات الفحص (تظهر للجميع)
     this.market = null; // آخر سوق: يبقى ظاهرًا للجميع
 
     // الأوراق
@@ -195,16 +197,19 @@ class Game {
   }
 
   // سحب فحص: يرجع {ok}
-  check(p, pred, label) {
+  // pred = الكرت «الجيد» للاعب (نجاة/تحرّر). بشرى الفأل تسحب كرتين وتختار الأنسب. الكروت تُرمى في كومة المرمي.
+  check(p, pred, label, kind) {
     const cards = [];
     const n = p.char === 'fortuna' ? 2 : 1;
     for (let i = 0; i < n; i++) { const c = this.takeDeck(); if (c) cards.push(c); }
-    if (!cards.length) return { ok: false };
+    if (!cards.length) return { ok: false, none: true };
     const win = cards.find(pred);
-    const shown = win || cards[0];
     this.toDiscard(...cards);
-    this.say(`${p.name} سحب ${shown.suit}${rankLabel(shown.rank)} لفحص ${label}: ${win ? 'نجح' : 'فشل'}.`);
-    return { ok: !!win, card: shown };
+    const shownTxt = cards.map((c) => `${c.suit}${rankLabel(c.rank)}`).join(' و');
+    this.say(`${p.name} سحب ${shownTxt} لفحص ${label}: ${win ? 'نجح' : 'فشل'}.`);
+    this.checkLog.push({ n: ++this.chN, seat: p.seat, kind, ok: !!win, cards: cards.map((c) => ({ suit: c.suit, rank: c.rank })), pick: win ? cards.indexOf(win) : -1 });
+    if (this.checkLog.length > 6) this.checkLog.shift();
+    return { ok: !!win, card: win || cards[0] };
   }
 
   // ---------- الدورة ----------
@@ -215,8 +220,9 @@ class Game {
     this.say(`— دور ${p.name} —`);
     const keg = p.table.find((c) => c.type === 'keg');
     if (keg) {
-      const r = this.check(p, (c) => c.suit === '♠' && c.rank >= 2 && c.rank <= 9, 'فتيل السراب');
-      if (r.ok) {
+      // الكرت الجيد = غير ♠2-9 (بشرى الفأل تختاره). الانفجار إذا لم يوجد كرت آمن.
+      const r = this.check(p, (c) => !(c.suit === '♠' && c.rank >= 2 && c.rank <= 9), 'فتيل السراب', 'keg');
+      if (!r.ok && !r.none) {
         p.table.splice(p.table.indexOf(keg), 1);
         this.toDiscard(keg);
         this.say(`💥 انفجر الفتيل على ${p.name}!`);
@@ -239,7 +245,7 @@ class Game {
     if (sh) {
       p.table.splice(p.table.indexOf(sh), 1);
       this.toDiscard(sh);
-      const r = this.check(p, (c) => c.suit === '♥', 'الأصفاد');
+      const r = this.check(p, (c) => c.suit === '♥', 'الأصفاد', 'shackles');
       if (!r.ok) { this.say(`${p.name} ما زال مقيّدًا ويخسر دوره.`); this.advanceTurn(); return; }
       this.say(`${p.name} تحرّر من الأصفاد.`);
     }
@@ -264,9 +270,23 @@ class Game {
         this.draw(p, 2); return;
       }
       case 'nader': {
+        // الأول يدخل يده مخفيًا، والثاني يُكشف للجميع إن كان أحمر (ويسحب ثالثًا)، وإلا يبقى مخفيًا
+        const h0 = p.hand.length;
         this.draw(p, 1);
+        const c1 = p.hand.length > h0 ? p.hand[p.hand.length - 1] : null;
         const c = this.takeDeck();
-        if (c) { p.hand.push(c); if (isRed(c)) { this.say(`${p.name} كشف ${c.suit}${rankLabel(c.rank)} ويسحب كرتًا إضافيًا.`); this.draw(p, 1); } }
+        if (!c) return;
+        p.hand.push(c);
+        const red = isRed(c);
+        const cards = [c1, c];
+        if (red) {
+          const h1 = p.hand.length;
+          this.draw(p, 1);
+          if (p.hand.length > h1) cards.push(p.hand[p.hand.length - 1]);
+          this.say(`${p.name} كشف ${c.suit}${rankLabel(c.rank)} (أحمر) ويسحب كرتًا إضافيًا.`);
+        } else this.say(`${p.name} سحب كرتين ولم يتحقق شرط قدرته.`);
+        this.checkLog.push({ n: ++this.chN, seat: p.seat, kind: 'nader', ok: red, cards: cards.map((x) => x && { suit: x.suit, rank: x.rank }), pick: -1 });
+        if (this.checkLog.length > 6) this.checkLog.shift();
         return;
       }
       default: this.draw(p, 2);
@@ -310,14 +330,25 @@ class Game {
     next();
   }
 
+  logAbility(kind, owner, other, cards, extra = {}) {
+    this.abLog.push({ n: ++this.abN, kind, owner, other, count: cards.length, cards: cards.map((c) => ({ suit: c.suit, rank: c.rank })), ...extra });
+    if (this.abLog.length > 6) this.abLog.shift();
+  }
+
   onDamaged(p, n, srcSeat) {
-    if (p.char === 'salem') this.draw(p, n);
+    if (p.char === 'salem') {
+      const h0 = p.hand.length;
+      this.draw(p, n);
+      const got = p.hand.slice(h0);
+      if (got.length) this.logAbility('salem', p.seat, srcSeat, got, { lost: n });
+    }
     if (p.char === 'barak' && srcSeat !== null && srcSeat !== p.seat) {
       const s = this.players[srcSeat];
       if (s.alive && s.hand.length) {
         const c = s.hand.splice(Math.floor(this.rng() * s.hand.length), 1)[0];
         p.hand.push(c);
         this.say(`${p.name} أخذ كرتًا عشوائيًا من ${s.name}.`);
+        this.logAbility('barak', p.seat, s.seat, [c]);
       }
     }
   }
@@ -325,10 +356,15 @@ class Game {
   eliminate(p, killerSeat) {
     p.alive = false;
     this.say(`☠️ سقط ${p.name} — كان ${ROLES[p.role].name}.`);
+    const tableCards = [...p.table];
     const cards = [...p.hand, ...p.table];
     p.hand = []; p.table = [];
     const carrion = this.players.find((q) => q.alive && q.char === 'carrion' && q !== p);
-    if (carrion && cards.length) { carrion.hand.push(...cards); this.say(`${carrion.name} أخذ كروت ${p.name}.`); }
+    if (carrion && cards.length) {
+      const handCards = cards.slice(0, cards.length - tableCards.length);
+      carrion.hand.push(...cards); this.say(`${carrion.name} أخذ كروت ${p.name}.`);
+      this.logAbility('carrion', carrion.seat, p.seat, handCards, { gear: tableCards.map((c) => c.type) });
+    }
     else this.toDiscard(...cards);
 
     if (this.checkWin()) return;
@@ -364,8 +400,8 @@ class Game {
 
   wardChecks(t, needed) {
     let ok = 0;
-    if (this.hasGear(t, 'ward') && ok < needed) { if (this.check(t, (c) => c.suit === '♥', 'تميمة الرمل').ok) ok++; }
-    if (t.char === 'vera' && ok < needed) { if (this.check(t, (c) => c.suit === '♥', 'تميمة سراب').ok) ok++; }
+    if (this.hasGear(t, 'ward') && ok < needed) { if (this.check(t, (c) => c.suit === '♥', 'تميمة الرمل', 'ward').ok) ok++; }
+    if (t.char === 'vera' && ok < needed) { if (this.check(t, (c) => c.suit === '♥', 'تميمة سراب', 'ward').ok) ok++; }
     return ok;
   }
 
@@ -518,7 +554,7 @@ class Game {
         }
         if (pd.kind === 'rook') {
           this.pending = null;
-          if (a.type === 'discard' && this.discard.length) { p.hand.push(this.discard.pop()); this.draw(p, 1); this.say(`${p.name} أخذ من كومة المرمي.`); }
+          if (a.type === 'discard' && this.discard.length) { const tk = this.discard.pop(); p.hand.push(tk); this.logAbility('rook', p.seat, null, [tk]); this.draw(p, 1); this.say(`${p.name} أخذ من كومة المرمي.`); }
           else this.draw(p, 2);
           return ok();
         }
@@ -527,7 +563,9 @@ class Game {
           if (a.type === 'steal' && pd.targets.includes(a.target)) {
             const t = this.players[a.target];
             if (t.alive && t.hand.length) {
-              p.hand.push(t.hand.splice(Math.floor(this.rng() * t.hand.length), 1)[0]);
+              const tk = t.hand.splice(Math.floor(this.rng() * t.hand.length), 1)[0];
+              p.hand.push(tk);
+              this.logAbility('nomad', p.seat, t.seat, [tk]);
               this.say(`${p.name} أخذ كرتًا من ${t.name}.`);
               this.draw(p, 1);
               return ok();
@@ -591,6 +629,7 @@ class Game {
       if (cards.some((c) => !c)) return fail('كرت غير موجود');
       ids.forEach((id) => this.removeFromHand(p, id));
       this.toDiscard(...cards);
+      this.logAbility('doc', p.seat, null, cards);
       p.hp++;
       this.say(`${p.name} عالج نفسه (${p.hp}).`);
       return ok();
@@ -736,6 +775,10 @@ class Game {
       ver: VERSION,
       build: BUILD,
       last: this.lastEvent,
+      // كروت رائد الصدفة الخاصة لا تُرسل لغيره (الثاني يُكشف فقط إن كان أحمر)
+      // الكروت الخاصة بالقدرات تُرسل لصاحبها (وللضحية في حمدان) فقط
+      abilities: this.abLog.map((e) => ((seat === e.owner || ((e.kind === 'barak' || e.kind === 'nomad') && seat === e.other) || e.kind === 'rook' || e.kind === 'doc') ? e : { ...e, cards: e.cards.map(() => null) })),
+      checks: this.checkLog.map((e) => (e.kind === 'nader' && e.seat !== seat ? { ...e, cards: e.cards.map((c, i) => (i === 1 && e.ok ? c : null)) } : e)),
       market: this.market && { n: this.market.n, by: this.market.by, done: this.market.done, items: this.market.items.map((x) => ({ card: x.card, by: x.by })) },
       me: seat,
       turn: this.turn,

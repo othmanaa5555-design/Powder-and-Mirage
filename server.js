@@ -96,10 +96,16 @@ function schedulePick(room) {
   }, BOT_FIXED !== null ? BOT_FIXED : 1800 + Math.random() * 1500);
 }
 
+const AB_HOLD = BOT_FIXED !== null ? 0 : 3000;
+const CHECK_HOLD = BOT_FIXED !== null ? 0 : 4300;   // مدة عرض سحب الفحص قبل أي حركة تالية
 function schedule(room) {
   clearTimeout(room.timer);
   const g = room.game;
-  if (!g) return;
+  if (!g) { room.chSeen = 0; room.abSeen = 0; room.holdUntil = 0; return; }
+  if ((room.chSeen || 0) > g.chN) room.chSeen = 0;
+  if ((room.abSeen || 0) > g.abN) room.abSeen = 0;
+  if (g.abN > (room.abSeen || 0)) { room.holdUntil = Math.max(Date.now(), room.holdUntil || 0) + (g.abN - (room.abSeen || 0)) * AB_HOLD; room.abSeen = g.abN; }
+  if (g.chN > (room.chSeen || 0)) { room.holdUntil = Math.max(Date.now(), room.holdUntil || 0) + (g.chN - (room.chSeen || 0)) * CHECK_HOLD; room.chSeen = g.chN; }
   if (g.phase === 'pick' || g.phase === 'reveal') return schedulePick(room);
   if (g.winner !== null) return;
   const seat = g.actor();
@@ -110,6 +116,7 @@ function schedule(room) {
     delay = BOT_FIXED !== null ? BOT_FIXED + Math.random() * 100 : lo + Math.random() * (hi - lo);
   }
   else delay = m.ws ? TURN_MS : AWAY_MS;
+  delay += Math.max(0, (room.holdUntil || 0) - Date.now());
   room.timer = setTimeout(() => {
     if (!m.bot) { m.afk = (m.afk || 0) + 1; g.say(`⏱️ انتهت مهلة ${m.name}، لعب البوت عنه.`); }
     if (m.bot || g.pending) botStep(g, seat);

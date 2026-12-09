@@ -13,7 +13,7 @@
   let introPending = false;
   let previewId = null;
   let seenEv = null, flash = null, bannerT = null;
-  const APP_VERSION = '1.10.2';
+  const APP_VERSION = '1.14.0';
   let serverVer = null, serverBuild = null;
   const token = () => localStorage.getItem('pm-token');
 
@@ -203,6 +203,8 @@
     renderGuide(me, pd, myTurn);
     renderPreview(me, myTurn);
     renderModals(me, pd);
+    renderChecks();
+    renderAbilities();
     maybeIntro();
   }
 
@@ -312,6 +314,166 @@
     }
   }
 
+  // شريط القدرات الخفيف: غسّان، حمدان، عقاب
+  let abSeen = null, abQueue = [], abBusy = false, abTimers = [];
+  const cardLabel = (c) => (c ? `${rk(c.rank)}${c.suit}` : '🂠');
+  function miniCard(c) {
+    const red = c && (c.suit === '♥' || c.suit === '♦') ? ' red' : '';
+    return `<span class="mc${c ? ' f' + red : ''}">${c ? cardLabel(c) : '🂠'}</span>`;
+  }
+  function renderAbilities() {
+    const list = view.abilities || [];
+    const last = list.length ? list[list.length - 1].n : 0;
+    if (abSeen === null) { abSeen = last; return; }
+    for (const e of list) if (e.n > abSeen) { abQueue.push(e); abSeen = e.n; }
+    if (!abBusy) nextAbility();
+  }
+  function flyCard(fromEl, toEl, face, delay) {
+    const tbl = $('table'); if (!fromEl || !toEl) return;
+    const tr = tbl.getBoundingClientRect(), a = fromEl.getBoundingClientRect(), b = toEl.getBoundingClientRect();
+    abTimers.push(setTimeout(() => {
+      const f = document.createElement('div'); f.className = 'ab-fly' + (face ? ' face' : '');
+      if (face) { f.textContent = cardLabel(face); if (face.suit === '♥' || face.suit === '♦') f.style.color = '#c0261c'; }
+      f.style.left = (a.left - tr.left + a.width / 2 - 15) + 'px'; f.style.top = (a.top - tr.top + a.height / 2 - 22) + 'px';
+      tbl.append(f);
+      requestAnimationFrame(() => requestAnimationFrame(() => { f.style.left = (b.left - tr.left + b.width / 2 - 15) + 'px'; f.style.top = (b.top - tr.top + b.height / 2 - 22) + 'px'; f.style.transform = 'scale(.7)'; }));
+      setTimeout(() => f.remove(), 1000);
+    }, delay));
+  }
+  function nextAbility() {
+    const e = abQueue.shift(); const box = $('abBanner');
+    if (!e) { abBusy = false; box.classList.remove('show'); setTimeout(() => { if (!abBusy) box.classList.add('hidden'); }, 400); return; }
+    abBusy = true; abTimers.forEach(clearTimeout); abTimers = [];
+    const P = view.players, nm = (s) => PNAME(s), mine = e.owner === view.me, victim = e.other === view.me;
+    const ch = catalog.chars[P[e.owner].char] || {};
+    let t, sub;
+    if (e.kind === 'salem') {
+      t = mine ? `سحبت ${e.count} ${e.count === 1 ? 'كرتًا' : 'كروت'} بسبب إصابتك` : `${nm(e.owner)} سحب ${e.count} ${e.count === 1 ? 'كرتًا' : 'كروت'}`;
+      sub = mine ? 'قدرتك: كرت عن كل نقطة حياة تخسرها' : `خسر ❤️ ${e.lost} فسحب كرتًا عن كل نقطة`;
+    } else if (e.kind === 'barak') {
+      t = mine ? `أخذت كرتًا من يد ${nm(e.other)}` : victim ? `${nm(e.owner)} أخذ كرتًا من يدك` : `${nm(e.owner)} أخذ كرتًا من يد ${nm(e.other)}`;
+      sub = victim && e.cards[0] ? `أُخذ منك: ${cardLabel(e.cards[0])}` : (mine ? 'قدرتك: عند إصابتك تأخذ كرتًا عشوائيًا من المهاجم' : 'بسبب قدرته بعد أن أصابه');
+    } else if (e.kind === 'nomad') {
+      t = mine ? `أخذت كرتًا من يد ${nm(e.other)}` : victim ? `${nm(e.owner)} أخذ كرتًا من يدك` : `${nm(e.owner)} أخذ كرتًا من يد ${nm(e.other)}`;
+      sub = victim && e.cards[0] ? `أُخذ منك: ${cardLabel(e.cards[0])}` : (mine ? 'قدرتك: بدل سحب كرتين تأخذ كرتًا من لاعب قريب' : 'بدل سحب كرتين، أخذ كرتًا من لاعب قريب');
+    } else if (e.kind === 'rook') {
+      t = mine ? `أخذت ${cardLabel(e.cards[0])} من كومة المرمي` : `${nm(e.owner)} أخذ ${cardLabel(e.cards[0])} من كومة المرمي`;
+      sub = mine ? 'قدرتك: بدل المجموعة تأخذ أول كرت من المرمي' : 'الكرت كان ظاهرًا للجميع أعلى المرمي';
+    } else if (e.kind === 'doc') {
+      t = mine ? 'رميت كرتين واستعدت ❤️' : `${nm(e.owner)} رمى كرتين واستعاد ❤️`;
+      sub = mine ? 'قدرتك: كرتان من يدك مقابل نقطة حياة' : 'الكرتان المرميتان ظاهرتان للجميع';
+    } else {
+      t = mine ? `أخذت كروت ${nm(e.other)}` : victim ? `${nm(e.owner)} أخذ كل كروتك` : `${nm(e.owner)} أخذ كل كروت ${nm(e.other)}`;
+      const gear = (e.gear || []).map((g) => catalog.cards[g].icon + ' ' + catalog.cards[g].name).join('، ');
+      sub = `${e.count} ${e.count === 1 ? 'كرت' : 'كروت'} من اليد` + (gear ? ` + ${gear}` : '');
+    }
+    box.innerHTML = `<div class="ab-av">${ch.icon || '⚡'}</div><div class="ab-t"><b>${t}</b><small>${sub}</small></div><div class="ab-cs">${e.cards.slice(0, 4).map(miniCard).join('')}</div><div class="ab-bar"><i></i></div>`;
+    box.classList.remove('hidden'); requestAnimationFrame(() => box.classList.add('show'));
+    box.onclick = () => { abTimers.forEach(clearTimeout); nextAbility(); };
+    const seatEl = (s) => document.querySelector(`#seats .seat[data-seat="${s}"]`);
+    const pile = document.querySelector('#piles .cardback') || $('deckCount');
+    if (e.kind === 'salem') for (let i = 0; i < Math.min(e.count, 3); i++) flyCard(pile, seatEl(e.owner), mine ? e.cards[i] : null, 500 + i * 200);
+    else if (e.kind === 'barak') flyCard(seatEl(e.other), seatEl(e.owner), (mine || victim) ? e.cards[0] : null, 500);
+    else if (e.kind === 'nomad') flyCard(seatEl(e.other), seatEl(e.owner), (mine || victim) ? e.cards[0] : null, 500);
+    else if (e.kind === 'rook') flyCard($('discardPile') || pile, seatEl(e.owner), e.cards[0], 500);
+    else if (e.kind === 'doc') e.cards.forEach((c, i) => flyCard(seatEl(e.owner), $('discardPile') || pile, c, 500 + i * 200));
+    else for (let i = 0; i < Math.min(e.count + (e.gear || []).length, 4); i++) flyCard(seatEl(e.other), seatEl(e.owner), null, 500 + i * 180);
+    play('ab');
+    const bar = box.querySelector('.ab-bar i'); requestAnimationFrame(() => { bar.style.transition = 'transform 2.6s linear'; bar.style.transform = 'scaleX(0)'; });
+    abTimers.push(setTimeout(nextAbility, 3000));
+  }
+
+  // منصور الكشّاف: لوحة سفلية، اختر كرتين تحتفظ بهما والثالث يعود فوق المجموعة
+  let tessKeep = [], tessKey = '';
+  function renderTessSheet(pd) {
+    const key = pd.cards.map((c) => c.id).join(',');
+    if (key !== tessKey) { tessKey = key; tessKeep = []; }
+    const sh = $('sheet'); sh.classList.remove('hidden'); sh.textContent = '';
+    sh.append(el('div', 'sh-grab'));
+    sh.append(el('span', 'sh-who', '🧭 قدرة منصور الكشّاف'), el('h3', '', 'اختر كرتين تحتفظ بهما'), el('p', 'sub', 'الكرت الثالث يعود وحده فوق المجموعة.'));
+    const row = el('div', 'sh-cards');
+    pd.cards.forEach((c) => {
+      const w = el('div', 'sh-cw'); const keep = tessKeep.includes(c.id);
+      const e = cardEl(c); e.classList.add(keep ? 'keep' : (tessKeep.length === 2 ? 'back' : 'idle'));
+      e.onclick = () => {
+        if (tessKeep.includes(c.id)) tessKeep = tessKeep.filter((x) => x !== c.id);
+        else { if (tessKeep.length === 2) tessKeep.shift(); tessKeep.push(c.id); }
+        renderTessSheet(pd);
+      };
+      w.append(e, el('span', 'sh-tag ' + (keep ? 'k' : (tessKeep.length === 2 ? 'b' : '')), keep ? '✔ تحتفظ' : (tessKeep.length === 2 ? '↩ يعود للمجموعة' : '')));
+      row.append(w);
+    });
+    sh.append(row);
+    const ok = el('button', 'primary', tessKeep.length === 2 ? 'تأكيد' : `تأكيد (${tessKeep.length} من 2)`);
+    ok.disabled = tessKeep.length !== 2;
+    ok.onclick = () => { const back = pd.cards.find((c) => !tessKeep.includes(c.id)); act({ type: 'pick', cardId: back.id }); };
+    sh.append(ok);
+  }
+
+  // سحب الفحص: يظهر للجميع، يقلب الكرت تلقائيًا ثم يختفي
+  let chSeen = null, chQueue = [], chBusy = false, chTimers = [];
+  const CK = {
+    keg: { ico: '🛢️', ttl: 'فتيل السراب', rule: '<b>الفحص:</b> كرت غير ♠ من 2 إلى 9 = ينجو، وإلا ينفجر الفتيل (−3 ❤️).',
+      ctxMe: 'بدأ دورك والفتيل أمامك', ctxO: (n) => `بدأ دور ${n} والفتيل أمامه`,
+      okMe: ['نجوت! لم ينفجر', 'ينتقل الفتيل إلى اللاعب التالي.'], okO: (n) => [`نجا ${n}!`, 'ينتقل الفتيل إلى اللاعب التالي.'],
+      noMe: ['💥 انفجر الفتيل!', 'تخسر 3 ❤️.'], noO: (n) => [`💥 انفجر الفتيل على ${n}!`, 'خسر 3 ❤️.'] },
+    shackles: { ico: '⛓️', ttl: 'الأصفاد', rule: '<b>الفحص:</b> كرت ♥ = يتحرر ويكمل دوره، وإلا يخسر دوره.',
+      ctxMe: 'بدأ دورك وعليك أصفاد', ctxO: (n) => `بدأ دور ${n} وعليه أصفاد`,
+      okMe: ['تحرّرت من الأصفاد!', 'تابع دورك.'], okO: (n) => [`تحرّر ${n} من الأصفاد`, 'يكمل دوره.'],
+      noMe: ['ما زلت مقيَّدًا', 'تخسر دورك هذه المرة.'], noO: (n) => [`ما زال ${n} مقيَّدًا`, 'يخسر دوره.'] },
+    nader: { ico: '🎲', ttl: 'رائد الصدفة', rule: '<b>القاعدة:</b> الكرت الأول مخفي. الثاني إن كان <b>أحمر (♥ / ♦)</b> يُكشف للجميع ويسحب كرتًا ثالثًا، وإلا يبقى مخفيًا.',
+      ctxMe: 'سحبت كرتين', ctxO: (n) => `${n} يسحب كرتين`,
+      okMe: ['🎉 أحمر! سحبت كرتًا إضافيًا', 'صار في يدك كرت إضافي.'], okO: (n) => [`🎉 كشف ${n} كرتًا أحمر`, 'يسحب كرتًا إضافيًا.'],
+      noMe: ['⚫ لم يتحقق الشرط', 'الكرت الثاني يبقى مخفيًا ولا كرت إضافي.'], noO: (n) => [`⚫ لم يتحقق شرط ${n}`, 'الكرت الثاني يبقى مخفيًا.'] },
+    ward: { ico: '🧿', ttl: 'تميمة الرمل', rule: '<b>الفحص:</b> كرت ♥ = تنقذ صاحبها وتُلغى الطلقة.',
+      ctxMe: 'أُطلقت عليك النار', ctxO: (n) => `أُطلقت النار على ${n}`,
+      okMe: ['نجوت! التميمة حمتك', 'أُلغيت الطلقة.'], okO: (n) => [`التميمة أنقذت ${n}`, 'أُلغيت الطلقة.'],
+      noMe: ['فشلت التميمة', 'يمكنك الرد بمراوغة، وإلا تخسر ❤️.'], noO: (n) => [`فشلت تميمة ${n}`, 'قد يتلقى الإصابة.'] },
+  };
+  function renderChecks() {
+    const list = view.checks || [];
+    const last = list.length ? list[list.length - 1].n : 0;
+    if (chSeen === null) { chSeen = last; return; }          // أول تحميل: لا نعرض القديم
+    for (const c of list) if (c.n > chSeen) { chQueue.push(c); chSeen = c.n; }
+    if (!chBusy) nextCheck();
+  }
+  function nextCheck() {
+    const c = chQueue.shift(); const box = $('checkBox');
+    if (!c) { chBusy = false; box.classList.add('hidden'); return; }
+    chBusy = true; chTimers.forEach(clearTimeout); chTimers = [];
+    const d = CK[c.kind] || CK.ward, me = c.seat === view.me, nm = PNAME(c.seat), nader = c.kind === 'nader', fort = !nader && c.cards.length > 1;
+    const res = c.ok ? (me ? d.okMe : d.okO(nm)) : (me ? d.noMe : d.noO(nm));
+    const cardHtml = (k, i) => {
+      if (nader) {
+        const cap = k === null ? ['🔒 الكرت الأول<br>مخفي', '🔒 الكرت الثاني<br>مخفي', '🆕 كرت إضافي<br>مخفي'][i] : (me ? ['🔒 الكرت الأول<br>تراه أنت فقط', c.ok ? '👁️ الكرت الثاني<br>للجميع' : '🔒 الكرت الثاني<br>تراه أنت فقط', '🆕 كرت إضافي<br>لك'][i] : '👁️ الكرت الثاني<br>للجميع');
+        const rd = k && (k.suit === '♥' || k.suit === '♦') ? ' red' : '';
+        const cls = i === 1 && c.ok ? 'win' : '';
+        const front = k ? `<div class="ck-face ck-front${rd}"><div class="r">${rk(k.rank)}</div><div class="s">${k.suit}</div></div>` : '';
+        return `<div class="ck-cw ${cls} nd"><div class="ck-flip${k ? '' : ' hid'}"><div class="ck-face ck-back">🂠</div>${front}</div><span class="ck-tag nd-cap">${cap}</span></div>`;
+      }
+      const red = k.suit === '♥' || k.suit === '♦' ? ' red' : '';
+      const cls = fort ? (c.ok ? (i === c.pick ? 'win' : 'lose') : 'fail') : '';
+      const tag = fort ? (c.ok ? (i === c.pick ? '✔ المختار' : 'لم يُستخدم') : '✘ فشل') : '';
+      return `<div class="ck-cw ${cls}"><div class="ck-flip"><div class="ck-face ck-back">🂠</div><div class="ck-face ck-front${red}"><div class="r">${rk(k.rank)}</div><div class="s">${k.suit}</div></div></div><span class="ck-tag">${tag}</span></div>`;
+    };
+    const ch = catalog.chars[view.players[c.seat].char];
+    box.innerHTML = `<div class="ck-modal">
+      <div class="ck-ico">${fort ? ch.icon : d.ico}</div>
+      <span class="ck-who ${me ? 'me' : ''}">${me ? '⚠️ عليك أنت' : '👁️ يشاهد الجميع: ' + nm}</span>
+      <h3>${d.ttl}</h3><div class="ck-ctx">${me ? d.ctxMe : d.ctxO(nm)}</div>
+      <div class="ck-rule">${d.rule}${fort ? `<br><b>${ch.name}:</b> تسحب كرتين وتختار الأنسب.` : ''}</div>
+      <div class="ck-stage">${c.cards.map(cardHtml).join('')}</div>
+      <div class="ck-res ${nader ? (c.ok ? 'good' : 'neutral') : (c.ok ? 'good' : 'bad')}">${nader ? '' : (c.ok ? '✔ ' : '✘ ')}${res[0]}<small>${res[1]}</small></div>
+      <div class="ck-foot"><div class="ck-timer"><i></i></div><button class="ck-x">إغلاق</button></div></div>`;
+    box.classList.remove('hidden');
+    const flips = box.querySelectorAll('.ck-flip:not(.hid)');
+    const done = () => { chTimers.forEach(clearTimeout); box.classList.add('hidden'); nextCheck(); };
+    box.querySelector('.ck-x').onclick = done;
+    chTimers.push(setTimeout(() => flips.forEach((f, i) => setTimeout(() => f.classList.add('open'), i * 350)), 900));
+    chTimers.push(setTimeout(() => { box.querySelector('.ck-res').classList.add('show'); if (c.ok || !nader) play(c.ok ? 'chkOk' : 'chkBad'); const t = box.querySelector('.ck-timer i'); t.style.transition = 'width 2.4s linear'; t.style.width = '0%'; }, 1800));
+    chTimers.push(setTimeout(done, 4300));
+  }
+
   // ميزة شخصية أي لاعب
   function showPlayerInfo(p) {
     const ch = catalog.chars[p.char];
@@ -335,7 +497,7 @@
       const mob = window.innerWidth <= 820;
       const x = 50 + (mob ? 38 : 43) * Math.cos(a), y = 50 + (mob ? 40 : 41) * Math.sin(a);
       const ch = catalog.chars[p.char];
-      const s = el('div', 'seat');
+      const s = el('div', 'seat'); s.dataset.seat = p.seat;
       if (p.seat === view.turn && view.winner === null) s.classList.add('turn');
       if (pd && pd.actor === p.seat) s.classList.add('actor');
       if (!p.alive) s.classList.add('dead');
@@ -637,6 +799,9 @@
 
   function renderModals(me, pd) {
     if (helpOpen && view.winner === null) return;
+    const tessNow = pd && pd.actor === view.me && pd.type === 'drawChoice' && pd.kind === 'tess' && view.winner === null;
+    if (tessNow) { renderTessSheet(pd); $('modal').classList.add('hidden'); return; }
+    $('sheet').classList.add('hidden');
     const box = $('modalBox');
     // نهاية اللعبة
     if (view.winner !== null) {
@@ -723,6 +888,12 @@
   ];
 
   const CHANGELOG = [
+    'قدرات تميم ونجلاء والحكيم: شريط حدث مع كرت يطير (تميم: الكرت يعرفه هو والضحية فقط، نجلاء والحكيم: الكروت ظاهرة للجميع).',
+    'قدرات غسّان وحمدان وعقاب: شريط حدث خفيف أعلى الطاولة مع كرت يطير بين اللاعبين، دون إظهار الكروت الخاصة لغير أصحابها.',
+    'رائد الصدفة: نافذة تُظهر سحبه؛ الكرت الأول مخفي، والثاني يُكشف للجميع إن كان أحمر (ثم يسحب ثالثًا)، وإلا يبقى مخفيًا.',
+    'سحب الفحص (الفتيل، الأصفاد، تميمة الرمل) يظهر للجميع بنافذة تقلب الكرت تلقائيًا، وبشرى الفأل تُظهر كرتيها.',
+    'إصلاح: فتيل السراب مع بشرى الفأل كان يختار الكرت المنفجر؛ صار يختار الآمن.',
+    'منصور الكشّاف: لوحة سفلية تُبقي الطاولة ظاهرة، تختار منها كرتين تحتفظ بهما والثالث يعود للمجموعة.',
     'تصميم احترافي لشاشة اختيار الشخصية والتعارف: خطوات، شريط تقدّم، بطاقات كبيرة للخيارين، وبطاقات للاعبين.',
     'اختيار الشخصية بلا مهلة، ويرى الجميع من اختار وما ميزة شخصيته، ثم تبقى الشخصيات ظاهرة لحظات قبل البدء. وللمضيف زر «بدء اللعب» يختار تلقائيًا لمن تأخر (بتأكيد).',
     'مؤثرات صوتية (دورك، طلقة، مراوغة، إصابة، سقوط لاعب، فوز/خسارة) مع زر 🔊 للكتم.',
@@ -859,7 +1030,7 @@
       if (pd.type === 'faceoff') return put('⚔️ تحدٍّ مع ' + PNAME(pd.other), hasCard ? 'اضغط كرت «طلقة» أخضر لترد، ومن يعجز يخسر ❤️. أو اضغط «استسلم».' : 'ليس لديك طلقة، اضغط «استسلم» وستخسر ❤️.', true);
       if (pd.type === 'dying') return put('🚨 حياتك صفر!', hasCard ? 'اضغط «ماء الواحة» الأخضر لتنجو، وإلا تسقط.' : 'ليس لديك ماء الواحة. اضغط «استسلم».', true);
       if (pd.type === 'bazaar') return put('🏺 اختر كرتًا من السوق', 'اضغط على الكرت الذي تريده.');
-      return put('🃏 اتخذ قرارك', 'اختر من النافذة الظاهرة.');
+      return put('🃏 اتخذ قرارك', 'اختر من اللوحة أسفل الشاشة (الطاولة ظاهرة أمامك).');
     }
     if (view.turn !== view.me) return put('⏳ دور ' + PNAME(view.turn), 'انتظر دورك. إن أُطلق عليك النار ستظهر لك الخيارات هنا.');
     if (mode === 'discard') return put('🗑️ اختر كرتًا لرميه', 'اضغط على الكرت الذي تريد التخلص منه.');
@@ -905,6 +1076,9 @@
     dodge: () => { tone(2600, .35, { to: 500, v: .18 }); noise(.3, { ft: 'highpass', f: 3000, to: 800, v: .25 }); },
     hit: (at = 0) => { noise(.2, { ft: 'lowpass', f: 600, v: .7, at }); tone(120, .25, { to: 40, v: .6, at }); },
     fall: (at = 0) => { tone(400, .6, { type: 'sawtooth', to: 80, v: .18, at }); },
+    ab: () => { tone(520, .12, { type: 'triangle', v: .18 }); tone(780, .16, { type: 'triangle', v: .18, at: .08 }); },
+    chkOk: () => { tone(660, .18, { v: .22 }); tone(990, .3, { v: .22, at: .12 }); },
+    chkBad: () => { tone(330, .25, { type: 'triangle', v: .25 }); tone(220, .4, { type: 'triangle', v: .25, at: .15 }); },
     turn: () => { tone(880, .25, { v: .25 }); tone(1320, .4, { v: .25, at: .12 }); },
     win: () => { [523, 659, 784, 1047].forEach((x, i) => { tone(x, .6, { v: .2, at: i * .12 }); tone(x * 2, .4, { v: .06, at: i * .12 }); }); },
     lose: () => { [392, 330, 262].forEach((x, i) => tone(x, .5, { type: 'triangle', v: .25, at: i * .2 })); },
